@@ -175,4 +175,128 @@ grep -Fq '8|08) torrserver_menu; continue ;;' install
 grep -Fq '8) install_torrserver_wizard ;;' install
 echo 'Auto-install: ordered queue, duplicates, validation, continued failures and shared functions OK.'
 
+# Full menu integration: use the original installer functions, real
+# prompts and a fake Entware tree, with all package/network writes mocked.
+mockroot=$(mktemp -d)
+trap 'rm -rf "$mockroot"' EXIT
+export MOCK_ROOT="$mockroot"
+mkdir -p "$mockroot/opt/bin" "$mockroot/opt/sbin" "$mockroot/opt/etc/init.d"
+sed "s|/opt/|$mockroot/opt/|g" install >"$mockroot/install"
+cp sources.conf "$mockroot/sources.conf"
+printf 'ca-certificates\nwget-ssl\n' >"$mockroot/packages"
+: >"$mockroot/operations"
+cat >"$mockroot/opt/bin/opkg" <<'MOCK_BATCH_OPKG'
+#!/bin/sh
+set -eu
+case "$1" in
+    list-installed)
+        while IFS= read -r pkg; do
+            [ "$#" -eq 1 ] || [ "$2" = "$pkg" ] || continue
+            printf '%s - test\n' "$pkg"
+        done <"$MOCK_ROOT/packages" ;;
+    update) : ;;
+    install)
+        printf 'install %s\n' "$2" >>"$MOCK_ROOT/operations"
+        if [ "$2" = nfqws2-keenetic ] && [ -f "$MOCK_ROOT/fail-nfqws2" ]; then exit 1; fi
+        case "$2" in
+            nfqws2-keenetic)
+                mkdir -p "$MOCK_ROOT/opt/etc/nfqws2"
+                touch "$MOCK_ROOT/opt/etc/nfqws2/nfqws2.conf" ;;
+            nfqws-keenetic-web)
+                touch "$MOCK_ROOT/opt/etc/nfqws_web.conf" ;;
+            awg-manager)
+                mkdir -p "$MOCK_ROOT/opt/etc/awg-manager" ;;
+            torrserver)
+                printf '#!/bin/sh\nexit 0\n' >"$MOCK_ROOT/opt/sbin/torrserver"
+                chmod 755 "$MOCK_ROOT/opt/sbin/torrserver"
+                cat >"$MOCK_ROOT/opt/etc/init.d/S90torrserver" <<'MOCK_INIT'
+#!/bin/sh
+case "$1" in
+    check|status) test -f "$MOCK_ROOT/torr-running" ;;
+    start) touch "$MOCK_ROOT/torr-running" ;;
+    *) exit 1 ;;
+esac
+MOCK_INIT
+                chmod 755 "$MOCK_ROOT/opt/etc/init.d/S90torrserver" ;;
+            *) exit 77 ;;
+        esac
+        printf '%s\n' "$2" >>"$MOCK_ROOT/packages" ;;
+    *) exit 77 ;;
+esac
+MOCK_BATCH_OPKG
+cat >"$mockroot/opt/bin/wget" <<'MOCK_BATCH_WGET'
+#!/bin/sh
+set -eu
+[ "$1" = -q ] && [ "$2" = -O ] || exit 1
+case "$4" in
+    */sources.conf) cp "$MOCK_ROOT/sources.conf" "$3" ;;
+    */nfqws-menu.sh)
+        printf '#!/bin/sh\necho UNEXPECTED_MENU_OPEN\n' >"$3" ;;
+    */awg-manager/*/scripts/install.sh)
+        cat >"$3" <<'MOCK_AWG'
+#!/bin/sh
+printf 'UPSTREAM_INSTALLER_QUESTION [y/n]: '
+IFS= read -r answer
+[ "$answer" = y ] || exit 1
+opkg install awg-manager
+MOCK_AWG
+        ;;
+    */install-neo.sh)
+        printf '#!/bin/sh\nexit 2\n' >"$3" ;;
+    *) exit 1 ;;
+esac
+MOCK_BATCH_WGET
+printf '#!/bin/sh\nexit 1\n' >"$mockroot/opt/bin/curl"
+chmod 755 "$mockroot/opt/bin/opkg" "$mockroot/opt/bin/wget" "$mockroot/opt/bin/curl"
+export KEENUTILS_DISABLE_UPDATE_CHECK=1
+
+# Fresh 2 3 4 7 8: preserve both own and upstream prompts, run TorrServer
+# wizard, skip optional actions, and return to main with a single pause.
+printf '77\n2 3 4 7 8\n\n\n\ny\nn\nn\nn\n\n00\n' |
+    script -q -c "sh '$mockroot/install'" /dev/null >"$mockroot/full.log"
+printf 'install nfqws2-keenetic\ninstall nfqws-keenetic-web\ninstall awg-manager\ninstall torrserver\n' >"$mockroot/expected"
+cmp "$mockroot/operations" "$mockroot/expected"
+grep -Fq 'UPSTREAM_INSTALLER_QUESTION [y/n]' "$mockroot/full.log"
+grep -Fq '2. nfqws2: Установлен' "$mockroot/full.log"
+grep -Fq '3. nfqws-web: Установлен' "$mockroot/full.log"
+grep -Fq '4. nfqws-menu: Установлен' "$mockroot/full.log"
+grep -Fq '7. AWG Manager: Установлен' "$mockroot/full.log"
+grep -Fq '8. TorrServer: Установлен' "$mockroot/full.log"
+! grep -Fq 'UNEXPECTED_MENU_OPEN' "$mockroot/full.log"
+test "$(grep -Fc 'Нажмите Enter для возврата в меню' "$mockroot/full.log")" -eq 1
+test "$(readlink "$mockroot/opt/bin/menu")" = "$mockroot/opt/nfqws-menu.sh"
+test -f "$mockroot/torr-running"
+grep -Fq 'Выход.' "$mockroot/full.log"
+
+# Genuine rejection of a prerequisite question is skipped, not an error.
+# A third-party exit code 2 is an error, not a user cancellation.
+sed '/^awg-manager$/d' "$mockroot/packages" >"$mockroot/new-packages"
+mv "$mockroot/new-packages" "$mockroot/packages"
+printf '77\n7 6 4\nn\n\n\n\n00\n' |
+    script -q -c "sh '$mockroot/install'" /dev/null >"$mockroot/mixed.log"
+grep -Fq '7. AWG Manager: Пропущен (отмена)' "$mockroot/mixed.log"
+grep -Fq 'Сторонний установщик завершился с кодом 2' "$mockroot/mixed.log"
+grep -Fq '6. HydraRoute Neo: Ошибка' "$mockroot/mixed.log"
+grep -Fq '4. nfqws-menu: Уже установлен' "$mockroot/mixed.log"
+
+# Failed backend followed by web: the actual web installer must ask whether
+# to continue without nfqws, and declining must be recognized as a skip.
+sed '/^nfqws2-keenetic$/d; /^nfqws-keenetic-web$/d' "$mockroot/packages" >"$mockroot/new-packages"
+mv "$mockroot/new-packages" "$mockroot/packages"
+touch "$mockroot/fail-nfqws2"
+: >"$mockroot/operations"
+printf '77\n2 3 4\nn\n\n00\n' |
+    script -q -c "sh '$mockroot/install'" /dev/null >"$mockroot/dependency.log"
+grep -Fq 'Продолжить без nfqws? [Y/n]' "$mockroot/dependency.log"
+grep -Fq '2. nfqws2: Ошибка' "$mockroot/dependency.log"
+grep -Fq '3. nfqws-web: Пропущен (отмена)' "$mockroot/dependency.log"
+grep -Fq '4. nfqws-menu: Уже установлен' "$mockroot/dependency.log"
+grep -Fxq 'install nfqws2-keenetic' "$mockroot/operations"
+! grep -Fq 'install nfqws-keenetic-web' "$mockroot/operations"
+if find /tmp -maxdepth 1 -name 'keenutils-run.*' -print | grep -q .; then
+    echo 'Temporary installer directories leaked' >&2; exit 1
+fi
+echo 'Auto-install integration: full queue, original questions, dependency failure, cancellation, exit codes and cleanup OK.'
+
+
 echo 'Enter-to-back navigation: main, TorrServer, removal, details and linked: OK'
