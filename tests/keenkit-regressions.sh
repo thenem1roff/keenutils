@@ -101,6 +101,7 @@ grep -Fq 'KeenKit уже установлен. Автозапуск меню п�
 ! grep -Fq 'KEENKIT MENU OPENED' /tmp/keenutils-kit-batch-installed.log
 grep -Fq 'Очередь завершена без обнаруженных ошибок.' /tmp/keenutils-kit-batch-installed.log
 
+# Fresh batch accepts harmless formatting changes around the final exec.
 # First-install batch uses the official installer body, but strips only the
 # precise final exec statement which otherwise hijacks the queue.
 rm -f /opt/keenkit.sh /opt/bin/keenkit
@@ -115,7 +116,9 @@ printf 'KEENKIT MENU OPENED\n'
 NEW_KIT
 chmod 755 /opt/keenkit.sh
 ln -s /opt/keenkit.sh /opt/bin/keenkit
-exec $OPT_DIR/$SCRIPT
+  exec   "$OPT_DIR/$SCRIPT"   
+# Upstream may add a trailing comment.
+
 MOCK_BATCH_INSTALL
 printf '77\n5\n\n\n00\n' |
     script -q -c 'sh ./install' /dev/null >/tmp/keenutils-kit-batch-first.log
@@ -128,13 +131,22 @@ grep -Fq 'Очередь завершена без обнаруженных ош
 
 # If upstream changes the final exec, do not rewrite unknown installer code.
 rm -f /opt/keenkit.sh /opt/bin/keenkit
-sed 's|exec \$OPT_DIR/\$SCRIPT|exec sh /opt/keenkit.sh|' \
+sed 's|^[[:space:]]*exec .*|exec sh /opt/keenkit.sh|' \
     /tmp/keenutils-kit-installer-fixture >/tmp/keenutils-kit-changed-installer
 cp /tmp/keenutils-kit-changed-installer /tmp/keenutils-kit-installer-fixture
 printf '77\n5\n\n\n00\n' |
     script -q -c 'sh ./install' /dev/null >/tmp/keenutils-kit-batch-unknown.log
 grep -Fq 'KeenKit изменил запуск установщика' /tmp/keenutils-kit-batch-unknown.log
 grep -Fq 'Ошибки в пунктах: 5' /tmp/keenutils-kit-batch-unknown.log
+test ! -e /opt/keenkit.sh
+
+# All downloaded temporary installers are removed on success or failure.
+if find /tmp -maxdepth 1 -name 'keenutils-run.*' -print | grep -q .; then
+    echo 'Leaked downloaded installer directory' >&2; exit 1
+fi
+printf '77\n5\nn\n\n00\n' |
+    script -q -c 'sh ./install' /dev/null >/tmp/keenutils-kit-batch-cancel.log
+grep -Fq '5. KeenKit: Пропущен (отмена)' /tmp/keenutils-kit-batch-cancel.log
 test ! -e /opt/keenkit.sh
 
 rm -f /opt/keenkit.sh /opt/bin/keenkit /opt/etc/keenutils-kit-test.txt
