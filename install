@@ -535,6 +535,7 @@ launch_nfqws_menu() {
         fi
     fi
     if [ "${1:-}" = install_only ]; then
+        chmod 755 "$nm_target" || return 1
         nm_link=/opt/bin/menu
         if [ -L "$nm_link" ] && [ "$(readlink "$nm_link")" = "$nm_target" ]; then
             :
@@ -646,7 +647,14 @@ install_keenkit() {
     (
         umask 022
         fetch_and_run keenkit KeenKit "${1:-}"
-    ) || { [ "$?" -ne 2 ] || return "${INSTALL_CANCEL_CODE:-0}"; return 1; }
+    ) || {
+        case "$?" in
+            2) return "${INSTALL_CANCEL_CODE:-0}" ;;
+            130) return 130 ;;
+            143) return 143 ;;
+            *) return 1 ;;
+        esac
+    }
     if [ -s "$kk_target" ] && [ ! -L "$kk_target" ] && [ -x "$kk_target" ] &&
        [ -x /opt/bin/keenkit ] && sh -n "$kk_target"; then
         say 'KeenKit установлен в /opt/keenkit.sh и /opt/bin/keenkit.'
@@ -669,7 +677,14 @@ install_hydra() {
     fi
     say 'Требуется KeeneticOS новее 4.3.6 и компонент Xtables-addons для Netfilter.'
     ask_yes 'Вы проверили требования HydraRoute Neo?' yes || return "${INSTALL_CANCEL_CODE:-0}"
-    fetch_and_run hydra HydraRoute-Neo || { [ "$?" -ne 2 ] || return "${INSTALL_CANCEL_CODE:-0}"; return 1; }
+    fetch_and_run hydra HydraRoute-Neo || {
+        case "$?" in
+            2) return "${INSTALL_CANCEL_CODE:-0}" ;;
+            130) return 130 ;;
+            143) return 143 ;;
+            *) return 1 ;;
+        esac
+    }
     if pkg_installed hrneo && pkg_installed hrweb &&
        [ -f /opt/etc/HydraRoute/hrneo.conf ] && have hrneo; then
         say 'HydraRoute Neo и HRweb установлены (интерфейс: порт 2000).'
@@ -683,7 +698,14 @@ install_awg() {
     if pkg_installed awg-manager; then say 'AWG Manager уже установлен.'; return 0; fi
     say 'Требуется компонент WireGuard в KeeneticOS.'
     ask_yes 'Компонент WireGuard установлен?' yes || return "${INSTALL_CANCEL_CODE:-0}"
-    fetch_and_run awg AWG-Manager || { [ "$?" -ne 2 ] || return "${INSTALL_CANCEL_CODE:-0}"; return 1; }
+    fetch_and_run awg AWG-Manager || {
+        case "$?" in
+            2) return "${INSTALL_CANCEL_CODE:-0}" ;;
+            130) return 130 ;;
+            143) return 143 ;;
+            *) return 1 ;;
+        esac
+    }
     pkg_installed awg-manager ||
         { err 'Пакет awg-manager не найден после установки (или установка отменена).'; return 1; }
     [ -d /opt/etc/awg-manager ] ||
@@ -1843,8 +1865,9 @@ auto_program_present() {
         1) pkg_installed nfqws-keenetic ;;
         2) pkg_installed nfqws2-keenetic ;;
         3) pkg_installed nfqws-keenetic-web ;;
-        4) [ -s /opt/nfqws-menu.sh ] && [ ! -L /opt/nfqws-menu.sh ] ;;
-        5) [ -s /opt/keenkit.sh ] && [ -x /opt/bin/keenkit ] && [ ! -L /opt/keenkit.sh ] ;;
+        4) [ -s /opt/nfqws-menu.sh ] && [ -x /opt/nfqws-menu.sh ] && [ ! -L /opt/nfqws-menu.sh ] ;;
+        5) [ -s /opt/keenkit.sh ] && [ -x /opt/keenkit.sh ] &&
+           [ -x /opt/bin/keenkit ] && [ ! -L /opt/keenkit.sh ] ;;
         6) pkg_installed hrneo && pkg_installed hrweb ;;
         7) pkg_installed awg-manager ;;
         8) torr_present ;;
@@ -1923,6 +1946,10 @@ auto_install_programs() (
         if auto_program_present "$AUTO_ITEM"; then AUTO_BEFORE=1; fi
         AUTO_RC=0
         install_selected_program "$AUTO_ITEM" install_only || AUTO_RC=$?
+        if [ "$AUTO_RC" -eq 0 ] && ! auto_program_present "$AUTO_ITEM"; then
+            err 'Установщик завершился без ошибки, но программа не обнаружена.'
+            AUTO_RC=1
+        fi
         case "$AUTO_RC" in
             0)
                 if [ "$AUTO_BEFORE" = 1 ]; then AUTO_STATUS='Уже установлен'; else AUTO_STATUS='Установлен'; fi ;;
