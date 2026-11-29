@@ -63,10 +63,21 @@ awk '
 say() { printf '%s\n' "$*"; }
 err() { printf 'ОШИБКА: %s\n' "$*" >&2; }
 AUTO_TEST_LOG=/tmp/keenutils-auto-call-log
+AUTO_TEST_STATE=/tmp/keenutils-auto-state
+: >"$AUTO_TEST_STATE"
 AUTO_FAIL_ITEM=''
+AUTO_SKIP_ITEM=''
+AUTO_MISSING_ITEM=''
+AUTO_CONFLICT_PACKAGE=''
+clean_up() { :; }
+pkg_installed() { [ "$1" = "$AUTO_CONFLICT_PACKAGE" ]; }
+auto_program_present() { grep -Fxq "$1" "$AUTO_TEST_STATE"; }
 record_action() {
     printf '%s\n' "$1" >> "$AUTO_TEST_LOG"
-    [ "$AUTO_FAIL_ITEM" != "$1" ]
+    [ "$AUTO_SKIP_ITEM" != "$1" ] || return 2
+    [ "$AUTO_FAIL_ITEM" != "$1" ] || return 1
+    [ "$AUTO_MISSING_ITEM" != "$1" ] || return 0
+    printf '%s\n' "$1" >>"$AUTO_TEST_STATE"
 }
 install_nfqws() { record_action 1; }
 install_nfqws2() { record_action 2; }
@@ -87,11 +98,27 @@ grep -Fq 'Очередь завершена без обнаруженных ош
 grep -Fq '[5/5] TorrServer' /tmp/keenutils-auto-order.log
 ! grep -Fq 'Нажмите Enter' /tmp/keenutils-auto-order.log
 
-# All nine selections call their preexisting functions once.
+# All nine selections are reachable, but conflicting nfqws variants
+# must not be selected in the same queue.
 : > "$AUTO_TEST_LOG"
-printf '1 2 3 4 5 6 7 8 9\n' | auto_install_programs >/tmp/keenutils-auto-all.log
-printf '1\n2\n3\n4\n5\n6\n7\n8\n9\n' >/tmp/keenutils-auto-expected
+printf '1 3 4 5 6 7 8 9\n' | auto_install_programs >/tmp/keenutils-auto-all.log
+printf '2\n' | auto_install_programs >>/tmp/keenutils-auto-all.log
+printf '1\n3\n4\n5\n6\n7\n8\n9\n2\n' >/tmp/keenutils-auto-expected
 cmp "$AUTO_TEST_LOG" /tmp/keenutils-auto-expected
+
+# Reject incompatible selections and installed opposite variants before any work.
+: > "$AUTO_TEST_LOG"
+if printf '4 1 2 7\n' | auto_install_programs >/tmp/keenutils-auto-conflict.log 2>&1; then
+    echo 'Conflicting nfqws selections accepted' >&2; exit 1
+fi
+grep -Fq 'nfqws и nfqws2 конфликтуют' /tmp/keenutils-auto-conflict.log
+test ! -s "$AUTO_TEST_LOG"
+AUTO_CONFLICT_PACKAGE=nfqws-keenetic
+if printf '4 2 7\n' | auto_install_programs >/tmp/keenutils-auto-installed-conflict.log 2>&1; then
+    echo 'Installed conflicting nfqws ignored' >&2; exit 1
+fi
+test ! -s "$AUTO_TEST_LOG"
+AUTO_CONFLICT_PACKAGE=''
 
 # Preserve the first occurrence, ignore later duplicates.
 : > "$AUTO_TEST_LOG"
@@ -111,6 +138,23 @@ printf '2\n3\n7\n' >/tmp/keenutils-auto-expected
 cmp "$AUTO_TEST_LOG" /tmp/keenutils-auto-expected
 grep -Fq 'Ошибки в пунктах: 3' /tmp/keenutils-auto-fail.log
 AUTO_FAIL_ITEM=''
+
+# Distinguish fresh, existing, cancellation, failure and false success.
+: >"$AUTO_TEST_LOG"
+printf '3\n' >"$AUTO_TEST_STATE"
+AUTO_SKIP_ITEM=7
+AUTO_FAIL_ITEM=8
+AUTO_MISSING_ITEM=9
+if printf '2 3 7 8 9\n' | auto_install_programs >/tmp/keenutils-auto-status.log 2>&1; then
+    echo 'Queue ignored failure or absent application' >&2; exit 1
+fi
+grep -Fq '2. nfqws2: Установлен' /tmp/keenutils-auto-status.log
+grep -Fq '3. nfqws-web: Уже установлен' /tmp/keenutils-auto-status.log
+grep -Fq '7. AWG Manager: Пропущен (отмена)' /tmp/keenutils-auto-status.log
+grep -Fq '8. TorrServer: Ошибка' /tmp/keenutils-auto-status.log
+grep -Fq '9. Flashkeen: Ошибка' /tmp/keenutils-auto-status.log
+grep -Fq 'Ошибки в пунктах: 8 9' /tmp/keenutils-auto-status.log
+AUTO_SKIP_ITEM='' AUTO_FAIL_ITEM='' AUTO_MISSING_ITEM=''
 
 # Reject the whole invalid selection before any action.
 for bad in '2 99 3' '2 0 3' '1 2;echo unsafe' '4,7' '2 -e 3' '2 10' '2 ../x'; do
