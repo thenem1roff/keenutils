@@ -67,6 +67,7 @@ printf 'UPSTREAM EXIT=%s\n' "$selection"
 exit 0
 MOCK_MENU
 chmod 755 /opt/nfqws-menu.sh
+rm -f /opt/bin/menu
 # 00 in nfqws-menu, Enter at KeenUtils pause, then 00 exits KeenUtils.
 printf '4\n00\n\n00\n' |
     script -q -c 'sh ./install' /dev/null >/tmp/keenutils-nfqws-menu.log
@@ -131,6 +132,17 @@ test -s /opt/nfqws-menu.sh
 grep -Fq 'nfqws-menu установлен и проверен. Автозапуск меню пропущен.' /tmp/keenutils-nfqws-batch-first.log
 ! grep -Fq 'UPSTREAM FIRST INSTALL OK' /tmp/keenutils-nfqws-batch-first.log
 grep -Fq 'Очередь завершена без обнаруженных ошибок.' /tmp/keenutils-nfqws-batch-first.log
+test "$(readlink /opt/bin/menu)" = /opt/nfqws-menu.sh
+# A foreign command must not be overwritten.
+rm -f /opt/bin/menu
+printf '#!/bin/sh\necho FOREIGN\n' >/opt/bin/menu
+chmod 755 /opt/bin/menu
+printf '77\n4\n\n00\n' |
+    script -q -c 'sh ./install' /dev/null >/tmp/keenutils-menu-alias-conflict.log
+grep -Fq 'Команда menu занята другим файлом' /tmp/keenutils-menu-alias-conflict.log
+grep -Fq '4. nfqws-menu: Ошибка' /tmp/keenutils-menu-alias-conflict.log
+grep -Fq 'FOREIGN' /opt/bin/menu
+rm -f /opt/bin/menu
 grep -Fq 'Выход.' /tmp/keenutils-first-menu.log
 grep -Fq 'FIRST INSTALL UMASK=0022' /tmp/keenutils-first-menu.log
 [ -s /opt/nfqws-menu.sh ]
