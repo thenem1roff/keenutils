@@ -1125,19 +1125,19 @@ install_torrserver_wizard() {
 
 # TorrBench: independent local disk test. Download only after item 5 is chosen.
 # Versioned gzip assets and unpacked binaries both have pinned hashes.
-TORRBENCH_VERSION='0.1.0'
-TORRBENCH_ASSET_BASE='https://raw.githubusercontent.com/thenem1roff/keenutils/main/torrbench/assets/v0.1.0'
+TORRBENCH_VERSION='0.2.0'
+TORRBENCH_ASSET_BASE='https://raw.githubusercontent.com/thenem1roff/keenutils/main/torrbench/assets/v0.2.0'
 TORRBENCH_BIN_DIR=/opt/bin
 torrbench_asset_info() {
     case "$1" in
         aarch64|arm64)
             TB_ARCH=arm64
-            TB_SHA='eb783e74e4e25bcdd6f08190b6b3614ddff4bccaf81cc23b490888722544eef5'
-            TB_PACK_SHA='e435d9dd7b6e20c0cece1a244b999f12efcf218ac0cd52beb12be1fb53b5da13' ;;
+            TB_SHA='5692ec0698c7318b2837140eb0fc8c51c41a5fdb0d40d302dd743cfb33190f39'
+            TB_PACK_SHA='91aaaca9b3accf3ac3ad8d9aeb7ce43014f1f3eba9552cebc0a160e9d88c54c0' ;;
         x86_64|amd64)
             TB_ARCH=amd64
-            TB_SHA='bac3be306c6cbed1bce0af56afe096b574fca3e30440e1d618b7f3fda38b3edd'
-            TB_PACK_SHA='8dbf495a0105f16599046ec87b59eb5ed495a7c3397a6d7945984fead456c97a' ;;
+            TB_SHA='5e0b38fab0c9336fa17c8dce3508c44f3e17591d15755f43aae7fc3a8e698e35'
+            TB_PACK_SHA='319ddca0efaf0c03182bc834d1080fcf86404b7c81711150475fddf271705294' ;;
         *) return 1 ;;
     esac
     TB_ASSET="torrbench-linux-$TB_ARCH.gz"
@@ -1156,6 +1156,12 @@ torrbench_owned_cache_files() (
         torrbench_asset_info "$tb_arch" || continue
         if torrbench_valid_file "$TB_LOCAL" "$TB_SHA"; then printf '%s\n' "$TB_LOCAL"; fi
     done
+    # Previous version is left usable/offline after upgrade; full KeenUtils
+    # removal recognizes it only by its pinned, known checksum.
+    tb_legacy="$TORRBENCH_BIN_DIR/.keenutils-torrbench-0.1.0-arm64"
+    if torrbench_valid_file "$tb_legacy" 'eb783e74e4e25bcdd6f08190b6b3614ddff4bccaf81cc23b490888722544eef5'; then printf '%s\n' "$tb_legacy"; fi
+    tb_legacy="$TORRBENCH_BIN_DIR/.keenutils-torrbench-0.1.0-amd64"
+    if torrbench_valid_file "$tb_legacy" 'bac3be306c6cbed1bce0af56afe096b574fca3e30440e1d618b7f3fda38b3edd'; then printf '%s\n' "$tb_legacy"; fi
 )
 run_torrbench() (
     TMP_FILES=''
@@ -1165,8 +1171,8 @@ run_torrbench() (
     trap clean_up EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    say 'Проверка возможного битрейта при дисковом кеше TorrServer (HDD/SSD).'
-    say 'Сами измерения без интернета и раздач; службы, настройки и штатный кеш не меняются.'
+    say 'Проверка битрейта с официальным ядром TorrServer (HDD/SSD).'
+    say 'Локальный искусственный источник, реальные операции кэша. Службы, настройки и штатный кеш не меняются.'
     if ! torrbench_asset_info "$(uname -m)"; then
         err 'TorrBench поддерживает только Linux aarch64 и x86_64.'
         return 1
@@ -1180,8 +1186,8 @@ run_torrbench() (
             { err 'Нет mktemp, df, ln или gzip. Ничего не устанавливаю автоматически.'; return 1; }
         tb_free=$(df -Pk "$TORRBENCH_BIN_DIR" 2>/dev/null | awk 'NR==2 {print $4}') || return 1
         case "$tb_free" in ''|*[!0-9]*) err 'Не удалось проверить свободное место в Entware.'; return 1 ;; esac
-        [ "$tb_free" -ge 32768 ] ||
-            { err 'В Entware требуется 32 МиБ свободного места для безопасной загрузки.'; return 1; }
+        [ "$tb_free" -ge 65536 ] ||
+            { err 'В Entware требуется 64 МиБ свободного места для безопасной загрузки.'; return 1; }
         tb_pack=$(mktemp "$TORRBENCH_BIN_DIR/.keenutils-torrbench-pack.XXXXXX") || return 1
         TMP_FILES="$TMP_FILES $tb_pack"
         tb_tmp=$(mktemp "$TORRBENCH_BIN_DIR/.keenutils-torrbench-download.XXXXXX") || return 1
@@ -1190,16 +1196,16 @@ run_torrbench() (
         say "Загрузка: $TORRBENCH_ASSET_BASE/$TB_ASSET"
         tb_ok=0
         # The file-size limit applies to isolated preparation, not to the test.
-        if have curl && (ulimit -f 32768 && curl -fLSs --proto '=https' --proto-redir '=https' --retry 1 --connect-timeout 10 --max-time 90 -o "$tb_pack" "$TORRBENCH_ASSET_BASE/$TB_ASSET"); then
+        if have curl && (ulimit -f 65536 && curl -fLSs --proto '=https' --proto-redir '=https' --retry 1 --connect-timeout 10 --max-time 90 -o "$tb_pack" "$TORRBENCH_ASSET_BASE/$TB_ASSET"); then
             tb_ok=1
-        elif have wget && (ulimit -f 32768 && wget -q -T 30 -O "$tb_pack" "$TORRBENCH_ASSET_BASE/$TB_ASSET"); then
+        elif have wget && (ulimit -f 65536 && wget -q -T 30 -O "$tb_pack" "$TORRBENCH_ASSET_BASE/$TB_ASSET"); then
             tb_ok=1
         fi
         if [ "$tb_ok" -ne 1 ] || ! torrbench_sha_matches "$tb_pack" "$TB_PACK_SHA"; then
             err 'TorrBench не загружен или SHA256 архива не совпадает. Запуск отменён.'
             return 1
         fi
-        if ! (ulimit -f 32768 && gzip -dc "$tb_pack" >"$tb_tmp") ||
+        if ! (ulimit -f 65536 && gzip -dc "$tb_pack" >"$tb_tmp") ||
            ! torrbench_sha_matches "$tb_tmp" "$TB_SHA" || ! chmod 700 "$tb_tmp"; then
             err 'Проверка распакованного TorrBench не пройдена. Запуск отменён.'
             return 1
@@ -1213,7 +1219,7 @@ run_torrbench() (
     fi
     torrbench_valid_file "$TB_LOCAL" "$TB_SHA" ||
         { err 'Проверка SHA256 перед запуском не пройдена.'; return 1; }
-    "$TB_LOCAL"
+    "$TB_LOCAL" "$@"
     return $?
 )
 # End TorrBench integration.

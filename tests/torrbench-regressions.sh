@@ -41,7 +41,7 @@ curl() {
       corrupt) printf 'not a gzip binary' >"$out"; return 0 ;;
     esac
     case "$url" in
-        */torrbench-linux-amd64.gz) cp "$ROOT/torrbench/assets/v0.1.0/torrbench-linux-amd64.gz" "$out" ;;
+        */torrbench-linux-amd64.gz) cp "$ROOT/torrbench/assets/v0.2.0/torrbench-linux-amd64.gz" "$out" ;;
         *) echo "Unexpected download destination: $url" >&2; return 1 ;;
     esac
 }
@@ -53,7 +53,7 @@ wget() {
         if [ "$1" = -O ]; then shift; out=$1; fi
         shift
     done
-    cp "$ROOT/torrbench/assets/v0.1.0/torrbench-linux-amd64.gz" "$out"
+    cp "$ROOT/torrbench/assets/v0.2.0/torrbench-linux-amd64.gz" "$out"
 }
 check_clean() {
     # No extra temporary packs or executable staging files.
@@ -63,29 +63,47 @@ torrbench_asset_info x86_64
 BENCH="$TB_LOCAL"
 # ARM64 asset verified without executing arm64 on x86_64.
 torrbench_asset_info aarch64
-torrbench_sha_matches "$ROOT/torrbench/assets/v0.1.0/$TB_ASSET" "$TB_PACK_SHA"
-gzip -dc "$ROOT/torrbench/assets/v0.1.0/$TB_ASSET" >"$TMP/arm64-elf"
+torrbench_sha_matches "$ROOT/torrbench/assets/v0.2.0/$TB_ASSET" "$TB_PACK_SHA"
+gzip -dc "$ROOT/torrbench/assets/v0.2.0/$TB_ASSET" >"$TMP/arm64-elf"
 torrbench_sha_matches "$TMP/arm64-elf" "$TB_SHA"
 # A true x86_64 binary opens the actual menu and exits without load on Enter.
-# Go cancellation is exit 2; no work beyond displaying the menu occurs.
+# Go cancellation is exit 0; no work beyond displaying the menu occurs.
 rc=0
 printf '\n' | run_torrbench >"$TMP/first.log" 2>&1 || rc=$?
-test "$rc" = 2
+test "$rc" = 0
 grep -Fq '1. HDD' "$TMP/first.log"
 grep -Fq '2. SSD' "$TMP/first.log"
 grep -Fq 'отменено' "$TMP/first.log"
 torrbench_asset_info x86_64
 torrbench_valid_file "$BENCH" "$TB_SHA"
+"$BENCH" --version | grep -Fq '0.2.0-core-candidate'
+"$BENCH" --help >"$TMP/help.log" 2>&1
+grep -Fq 'core — официальное ядро TorrServer' "$TMP/help.log"
+grep -Fq 'default "core"' "$TMP/help.log"
+grep -Fq 'film-gb' "$TMP/help.log"
+grep -Fq 'film-minutes' "$TMP/help.log"
+grep -Fq 'piece-mib' "$TMP/help.log"
 test "$(wc -l <"$TB_TRACE")" -eq 1
 check_clean
 printf '%s\n' "$BENCH" >"$TMP/expected"
 torrbench_owned_cache_files >"$TMP/owned"
 cmp "$TMP/owned" "$TMP/expected"
+# Upgrade leaves the previous verified cache intact; self-uninstall can find
+# both versions, but never names a foreign file for deletion.
+LEGACY="$TMP/bin/.keenutils-torrbench-0.1.0-amd64"
+gzip -dc "$ROOT/torrbench/assets/v0.1.0/torrbench-linux-amd64.gz" >"$LEGACY"
+chmod 700 "$LEGACY"
+torrbench_owned_cache_files >"$TMP/owned-both"
+grep -Fxq "$BENCH" "$TMP/owned-both"
+grep -Fxq "$LEGACY" "$TMP/owned-both"
+printf 'unknown' >"$LEGACY"
+test "$(torrbench_owned_cache_files)" = "$BENCH"
+rm "$LEGACY"
 # Cached binary runs while completely offline without download or decompression.
 TB_TEST_MODE=offline
 rc=0
 printf '\n' | run_torrbench >"$TMP/offline.log" 2>&1 || rc=$?
-test "$rc" -eq 2
+test "$rc" -eq 0
 grep -Fq '1. HDD' "$TMP/offline.log"
 test "$(wc -l <"$TB_TRACE")" -eq 1
 # Refuse to overwrite unknown or symlinked binary paths.
@@ -115,7 +133,7 @@ test ! -e "$BENCH"; check_clean
 TB_TEST_MODE=wget
 rc=0
 printf '\n' | run_torrbench >"$TMP/wget.log" 2>&1 || rc=$?
-test "$rc" -eq 2
+test "$rc" -eq 0
 grep -Fq '1. HDD' "$TMP/wget.log"
 check_clean
 rm "$BENCH"
@@ -124,7 +142,7 @@ before=$(wc -l <"$TB_TRACE")
 TB_TEST_FREE=0
 TB_TEST_MODE=good
 if run_torrbench >"$TMP/low.log" 2>&1; then exit 1; fi
-grep -Fq '32 МиБ' "$TMP/low.log"
+grep -Fq '64 МиБ' "$TMP/low.log"
 TB_TEST_FREE=999999
 TB_TEST_MODE=no-sha
 if run_torrbench >"$TMP/nohash.log" 2>&1; then exit 1; fi
