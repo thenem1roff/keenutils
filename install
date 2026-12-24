@@ -1123,6 +1123,101 @@ install_torrserver_wizard() {
     [ "$wizard_failed" -eq 0 ]
 }
 
+# TorrBench: independent local disk test. Download only after item 5 is chosen.
+# Versioned gzip assets and unpacked binaries both have pinned hashes.
+TORRBENCH_VERSION='0.1.0'
+TORRBENCH_ASSET_BASE='https://raw.githubusercontent.com/thenem1roff/keenutils/main/torrbench/assets/v0.1.0'
+TORRBENCH_BIN_DIR=/opt/bin
+torrbench_asset_info() {
+    case "$1" in
+        aarch64|arm64)
+            TB_ARCH=arm64
+            TB_SHA='eb783e74e4e25bcdd6f08190b6b3614ddff4bccaf81cc23b490888722544eef5'
+            TB_PACK_SHA='e435d9dd7b6e20c0cece1a244b999f12efcf218ac0cd52beb12be1fb53b5da13' ;;
+        x86_64|amd64)
+            TB_ARCH=amd64
+            TB_SHA='bac3be306c6cbed1bce0af56afe096b574fca3e30440e1d618b7f3fda38b3edd'
+            TB_PACK_SHA='8dbf495a0105f16599046ec87b59eb5ed495a7c3397a6d7945984fead456c97a' ;;
+        *) return 1 ;;
+    esac
+    TB_ASSET="torrbench-linux-$TB_ARCH.gz"
+    TB_LOCAL="$TORRBENCH_BIN_DIR/.keenutils-torrbench-$TORRBENCH_VERSION-$TB_ARCH"
+}
+torrbench_sha_matches() {
+    [ ! -L "$1" ] && [ -f "$1" ] && have sha256sum || return 1
+    tb_actual=$(sha256sum "$1" 2>/dev/null | awk '{print $1}') || return 1
+    [ "$tb_actual" = "$2" ]
+}
+torrbench_valid_file() {
+    [ -x "$1" ] && torrbench_sha_matches "$1" "$2"
+}
+torrbench_owned_cache_files() (
+    for tb_arch in arm64 amd64; do
+        torrbench_asset_info "$tb_arch" || continue
+        if torrbench_valid_file "$TB_LOCAL" "$TB_SHA"; then printf '%s\n' "$TB_LOCAL"; fi
+    done
+)
+run_torrbench() (
+    TMP_FILES=''
+    TORR_AUTHFILE=''
+    TORR_RESPONSE_FILE=''
+    TORR_TERMINAL_ECHO_OFF=0
+    trap clean_up EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    say 'Проверка возможного битрейта при дисковом кеше TorrServer (HDD/SSD).'
+    say 'Сами измерения без интернета и раздач; службы, настройки и штатный кеш не меняются.'
+    if ! torrbench_asset_info "$(uname -m)"; then
+        err 'TorrBench поддерживает только Linux aarch64 и x86_64.'
+        return 1
+    fi
+    have sha256sum || { err 'Нет sha256sum. Не запускаю непроверенный бинарник.'; return 1; }
+    if [ -e "$TB_LOCAL" ] || [ -L "$TB_LOCAL" ]; then
+        torrbench_valid_file "$TB_LOCAL" "$TB_SHA" ||
+            { err "Файл $TB_LOCAL не прошёл SHA256 или занят другим объектом; не перезаписываю."; return 1; }
+    else
+        have mktemp && have df && have ln && have gzip ||
+            { err 'Нет mktemp, df, ln или gzip. Ничего не устанавливаю автоматически.'; return 1; }
+        tb_free=$(df -Pk "$TORRBENCH_BIN_DIR" 2>/dev/null | awk 'NR==2 {print $4}') || return 1
+        case "$tb_free" in ''|*[!0-9]*) err 'Не удалось проверить свободное место в Entware.'; return 1 ;; esac
+        [ "$tb_free" -ge 32768 ] ||
+            { err 'В Entware требуется 32 МиБ свободного места для безопасной загрузки.'; return 1; }
+        tb_pack=$(mktemp "$TORRBENCH_BIN_DIR/.keenutils-torrbench-pack.XXXXXX") || return 1
+        TMP_FILES="$TMP_FILES $tb_pack"
+        tb_tmp=$(mktemp "$TORRBENCH_BIN_DIR/.keenutils-torrbench-download.XXXXXX") || return 1
+        TMP_FILES="$TMP_FILES $tb_tmp"
+        say "Первая загрузка TorrBench $TORRBENCH_VERSION ($TB_ARCH); повторные запуски работают офлайн."
+        say "Загрузка: $TORRBENCH_ASSET_BASE/$TB_ASSET"
+        tb_ok=0
+        # The file-size limit applies to isolated preparation, not to the test.
+        if have curl && (ulimit -f 32768 && curl -fLSs --proto '=https' --proto-redir '=https' --retry 1 --connect-timeout 10 --max-time 90 -o "$tb_pack" "$TORRBENCH_ASSET_BASE/$TB_ASSET"); then
+            tb_ok=1
+        elif have wget && (ulimit -f 32768 && wget -q -T 30 -O "$tb_pack" "$TORRBENCH_ASSET_BASE/$TB_ASSET"); then
+            tb_ok=1
+        fi
+        if [ "$tb_ok" -ne 1 ] || ! torrbench_sha_matches "$tb_pack" "$TB_PACK_SHA"; then
+            err 'TorrBench не загружен или SHA256 архива не совпадает. Запуск отменён.'
+            return 1
+        fi
+        if ! (ulimit -f 32768 && gzip -dc "$tb_pack" >"$tb_tmp") ||
+           ! torrbench_sha_matches "$tb_tmp" "$TB_SHA" || ! chmod 700 "$tb_tmp"; then
+            err 'Проверка распакованного TorrBench не пройдена. Запуск отменён.'
+            return 1
+        fi
+        # Publish with no-clobber hard link instead of overwriting an existing file.
+        if ! ln "$tb_tmp" "$TB_LOCAL" 2>/dev/null; then
+            torrbench_valid_file "$TB_LOCAL" "$TB_SHA" ||
+                { err 'Не удалось безопасно сохранить TorrBench; чужие файлы не затронуты.'; return 1; }
+        fi
+        rm -f "$tb_pack" "$tb_tmp" || :
+    fi
+    torrbench_valid_file "$TB_LOCAL" "$TB_SHA" ||
+        { err 'Проверка SHA256 перед запуском не пройдена.'; return 1; }
+    "$TB_LOCAL"
+    return $?
+)
+# End TorrBench integration.
+
 # Nested menu: each operation is independent. 0 returns directly to main.
 torrserver_menu() {
     while :; do
@@ -1134,6 +1229,7 @@ torrserver_menu() {
         say '  2. Обновить TorrServer'
         say '  3. Установить / проверить watchdog'
         say '  4. Настроить кеш TorrServer'
+        say '  5. Тест диска (HDD/SSD)'
         say ''
         say '  0. Назад в главное меню'
         say '---------------------------------------------'
@@ -1144,6 +1240,7 @@ torrserver_menu() {
             2|02) update_torrserver ;;
             3|03) install_watchdog ;;
             4|04) setup_torr_cache ;;
+            5|05) run_torrbench ;;
             ''|0|00) return 0 ;;
             *) say 'Неизвестный пункт меню.' ;;
         esac
@@ -1718,6 +1815,7 @@ uninstall_keenutils() {
     if [ -n "$KU_TEMP_INSTALL" ]; then
         say "  $KU_TEMP_INSTALL"
     fi
+    for ku_tb in $(torrbench_owned_cache_files); do say "  $ku_tb (TorrBench)"; done
     say '  /opt/etc/keenutils/ (только если каталог пуст)'
     say ''
     say 'Будут СОХРАНЕНЫ:'
@@ -1732,6 +1830,10 @@ uninstall_keenutils() {
         return 0
     }
     # Remove app-owned auxiliary files first. No glob-based or recursive deletion.
+    # A cached benchmark is removed only if it still matches an owned version.
+    for ku_tb in $(torrbench_owned_cache_files); do
+        rm -f "$ku_tb" || { err 'Не удалось удалить подтверждённый TorrBench.'; return 1; }
+    done
     if [ -f /opt/bin/keenutils.backup ]; then
         rm -f /opt/bin/keenutils.backup ||
             { err 'Не удалось удалить резервную копию KeenUtils.'; return 1; }
