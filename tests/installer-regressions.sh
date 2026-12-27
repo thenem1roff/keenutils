@@ -36,22 +36,22 @@ printf '2\n\n1\n\n00\n' |
     script -q -c 'sudo /opt/bin/keenutils' /dev/null > /tmp/keenutils-pkg-detection.log
 grep -Fq 'nfqws2 уже установлен.' /tmp/keenutils-pkg-detection.log
 grep -Fq 'Установлен nfqws2.' /tmp/keenutils-pkg-detection.log
-! grep -Fq 'Примечание: nfqws' /tmp/keenutils-pkg-detection.log
-! grep -Fq 'Продолжить установку nfqws?' /tmp/keenutils-pkg-detection.log
+if grep -Fq 'Примечание: nfqws' /tmp/keenutils-pkg-detection.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
+if grep -Fq 'Продолжить установку nfqws?' /tmp/keenutils-pkg-detection.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 # WireGuard prompt defaults to YES and downloader prompt speaks only English Y/n.
 printf '7\n\nn\n\n00\n' |
     script -q -c 'sudo /opt/bin/keenutils' /dev/null > /tmp/keenutils-confirm.log
 grep -Fq 'Компонент WireGuard установлен? [Y/n]' /tmp/keenutils-confirm.log
 grep -Fq 'Скачать и запустить официальный установщик AWG-Manager? [Y/n]' /tmp/keenutils-confirm.log
-! grep -Fq 'Установка зависимости/пакета:' /tmp/keenutils-confirm.log
+if grep -Fq 'Установка зависимости/пакета:' /tmp/keenutils-confirm.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 # Detect nfqws2 before warning in nfqws-web branch; prevent source modification.
 sudo mkdir -p /opt/etc/opkg
 printf 'nonmatching existing config\n' | sudo tee /opt/etc/opkg/nfqws-keenetic-web.conf >/dev/null
 printf '3\n\n00\n' |
     script -q -c 'sudo /opt/bin/keenutils' /dev/null > /tmp/keenutils-web-check.log
-! grep -Fq 'Внимание: сначала рекомендуется установить nfqws' /tmp/keenutils-web-check.log
+if grep -Fq 'Внимание: сначала рекомендуется установить nfqws' /tmp/keenutils-web-check.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 # The header lists recognised user-facing apps, not system packages.
 printf '00\n' |
@@ -59,7 +59,7 @@ printf '00\n' |
 grep -Fq 'Установлены:' /tmp/keenutils-app-list.log
 grep -Fq 'nfqws2' /tmp/keenutils-app-list.log
 grep -Fq 'TorrServer' /tmp/keenutils-app-list.log
-! grep -Fq ' 99. Установленные приложения Entware' /tmp/keenutils-app-list.log
-! grep -Eq '  (libc|libopenssl|ca-certificates|grep)  ·' /tmp/keenutils-app-list.log
+if grep -Fq ' 99. Установленные приложения Entware' /tmp/keenutils-app-list.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
+if grep -Eq '  (libc|libopenssl|ca-certificates|grep)  ·' /tmp/keenutils-app-list.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 printf 'Entware user-status and menu regression tests passed.\n'

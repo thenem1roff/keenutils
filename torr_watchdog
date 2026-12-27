@@ -18,25 +18,57 @@ INDEX_READY=0
 [ ! -L "$WATCHDOG" ] && [ ! -L "$CRONTAB" ] ||
     fail 'Watchdog или crontab является символической ссылкой. Установка отменена.'
 
+# BEGIN WATCHDOG OWNERSHIP
+# Exact generated scripts from published KeenUtils history; custom files
+# (including edited copies) are preserved, not reclassified by a comment.
+WATCHDOG_SHA_V3='dadc7017c3140e7726a8b5f298a26f8d83c827b72bb9fe68f7dcb83e964b292f'
+watchdog_owned() {
+    [ ! -L "$1" ] && [ -f "$1" ] && command -v sha256sum >/dev/null 2>&1 || return 1
+    wd_hash=$(sha256sum "$1" 2>/dev/null | awk '{print $1}') || return 1
+    case "$wd_hash" in
+        "$WATCHDOG_SHA_V3"|f7197fd9ac12bd27dd67333ccea607a8e01a804baa3e53c6c99e4bd6816e897b|27a883df3cc13644380fa21eb010ecae8a6b81adce913140cb934b84f3050239|9705f96b1d937cf23d290947da91fb616fe35843d72227814d5476667581e95e|b20c314dd795821ec4c1d918f40a0fcac7cc014eae214afc54684f6cc87adf67|e2875415dae82880c89722dbe1528973afae83a2edb5915583fd196f88f685ec) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+watchdog_current() {
+    watchdog_owned "$1" && [ "$wd_hash" = "$WATCHDOG_SHA_V3" ] && [ -x "$1" ]
+}
+# END WATCHDOG OWNERSHIP
+
+# BEGIN CRON STATUS
+cron_service() {
+    CRON_INIT=''
+    if [ -x /opt/etc/init.d/S10cron ]; then
+        CRON_INIT=/opt/etc/init.d/S10cron; return 0
+    fi
+    for cron_path in /opt/etc/init.d/S*cron*; do
+        [ -x "$cron_path" ] || continue
+        [ -z "$CRON_INIT" ] || { CRON_INIT=''; return 1; }
+        CRON_INIT=$cron_path
+    done
+    [ -n "$CRON_INIT" ]
+}
+cron_running() {
+    cron_service || return 1
+    "$CRON_INIT" check >/dev/null 2>&1 || "$CRON_INIT" status >/dev/null 2>&1
+}
+# END CRON STATUS
+
 # Check the complete existing installation BEFORE installing dependencies or
 # modifying anything. Running this installer again is safe when already set up.
 watchdog_complete() {
-    [ -x "$WATCHDOG" ] &&
-    grep -Fqx '# KeenUtils TorrServer watchdog v2' "$WATCHDOG" &&
+    watchdog_current "$WATCHDOG" &&
     sh -n "$WATCHDOG" >/dev/null 2>&1 &&
     [ -f "$CRONTAB" ] && have grep &&
     grep -Fqx '* * * * * root /opt/bin/torr_watchdog.sh' "$CRONTAB" &&
     grep -Fqx '* * * * * root sleep 30 && /opt/bin/torr_watchdog.sh' "$CRONTAB"
 }
 runtime_ready() {
-    for required in curl pgrep killall awk grep wc tail sync mkdir rm rmdir \
+    for required in curl pgrep tr readlink sha256sum awk grep wc tail sync mkdir rm rmdir \
         ls head cat sleep date; do
         have "$required" || return 1
     done
-    for init in /opt/etc/init.d/S*cron*; do
-        [ -x "$init" ] && return 0
-    done
-    return 1
+    cron_running
 }
 if watchdog_complete && runtime_ready; then
     printf 'TorrServer watchdog уже установлен: файл, зависимости и обе задачи Cron проверены. Изменений нет.\n'
@@ -84,7 +116,9 @@ printf 'Проверка зависимостей watchdog...\n'
 if ! have curl; then ensure_package ca-certificates; fi
 ensure_command curl curl
 ensure_command pgrep procps-ng-pgrep
-ensure_command killall psmisc
+ensure_command tr coreutils-tr
+ensure_command readlink coreutils-readlink
+ensure_command sha256sum coreutils-sha256sum
 ensure_command awk gawk
 ensure_command grep grep
 ensure_command wc coreutils-wc
@@ -118,11 +152,9 @@ if [ -e "$WATCHDOG" ]; then
     [ -f "$WATCHDOG" ] && [ -x "$WATCHDOG" ] &&
         sh -n "$WATCHDOG" >/dev/null 2>&1 ||
         fail 'Watchdog существует, но файл повреждён или не исполняемый. Не перезаписываю.'
-    if grep -Fqx '# KeenUtils TorrServer watchdog v2' "$WATCHDOG"; then
+    if watchdog_current "$WATCHDOG"; then
         printf 'Обнаружен актуальный watchdog; будет проверен Cron.\n'
-    elif grep -Fqx '# Прежний способ восстановления при зависании TorrServer.' "$WATCHDOG" &&
-         grep -Fqx 'LOCK_DIR="/tmp/torr_watchdog.lock"' "$WATCHDOG" &&
-         grep -Fqx 'LOG_FILE="/opt/var/log/torr_watchdog.log"' "$WATCHDOG"; then
+    elif watchdog_owned "$WATCHDOG"; then
         WATCHDOG_REPLACE=1
         printf 'Обнаружен старый watchdog KeenUtils; подготовлено безопасное обновление.\n'
     else
@@ -130,17 +162,11 @@ if [ -e "$WATCHDOG" ]; then
     fi
 fi
 
-CRON_INIT=''
-for init in /opt/etc/init.d/S*cron*; do
-    if [ -x "$init" ]; then CRON_INIT=$init; break; fi
-done
-if [ -z "$CRON_INIT" ]; then
+if ! cron_service; then
     pkg_installed cron &&
         fail 'Пакет cron установлен, но init-скрипт отсутствует. Требуется ручная проверка.'
     ensure_package cron
-    for init in /opt/etc/init.d/S*cron*; do
-        if [ -x "$init" ]; then CRON_INIT=$init; break; fi
-    done
+cron_service || fail 'После установки не найден однозначный init-скрипт Cron'
 fi
 [ -n "$CRON_INIT" ] || fail 'После установки cron не найден init-скрипт'
 if [ ! -e "$CRONTAB" ]; then
@@ -172,39 +198,38 @@ TMP_CRON=$(mktemp /opt/etc/.crontab.torr_watchdog.XXXXXX) || fail 'Не удал
 
 cat > "$TMP_WATCHDOG" <<'WATCHDOG_SCRIPT'
 #!/bin/sh
-# KeenUtils TorrServer watchdog v2
+# KeenUtils TorrServer watchdog v3
 
 LOG_FILE="/opt/var/log/torr_watchdog.log"
+# BEGIN TORRSERVER MAINTENANCE LOCK
+# Same lock used by historical KeenUtils watchdog versions.
 LOCK_DIR="/tmp/torr_watchdog.lock"
-API_URL="http://127.0.0.1:8090/echo"
-
-# Блокировка параллельных запусков.
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    sleep 1
-    OLD_PID=$(cat "$LOCK_DIR/pid" 2>/dev/null)
-
-    case "$OLD_PID" in
-        ''|*[!0-9]*) ;;
-        *)
-            if kill -0 "$OLD_PID" 2>/dev/null; then
-                exit 0
-            fi
-            ;;
-    esac
-
-    # Удаление блокировки аварийно завершённого watchdog.
-    rm -f "$LOCK_DIR/pid"
-    rmdir "$LOCK_DIR" 2>/dev/null || exit 0
-    mkdir "$LOCK_DIR" 2>/dev/null || exit 0
-fi
-
-printf '%s\n' "$$" > "$LOCK_DIR/pid" || exit 1
-
-cleanup() {
-    rm -f "$LOCK_DIR/pid"
-    rmdir "$LOCK_DIR" 2>/dev/null
+LOCK_OWNED=0
+torr_lock_acquire() {
+    if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+        [ ! -L "$LOCK_DIR" ] && [ -d "$LOCK_DIR" ] || return 1
+        sleep 1
+        [ ! -L "$LOCK_DIR/pid" ] && [ -f "$LOCK_DIR/pid" ] || return 1
+        lock_old=$(cat "$LOCK_DIR/pid" 2>/dev/null) || return 1
+        case "$lock_old" in ''|*[!0-9]*|0|1) return 1 ;; esac
+        kill -0 "$lock_old" 2>/dev/null && return 1
+        rm -f "$LOCK_DIR/pid" && rmdir "$LOCK_DIR" 2>/dev/null || return 1
+        mkdir "$LOCK_DIR" 2>/dev/null || return 1
+    fi
+    LOCK_OWNED=1
+    printf '%s\n' "$$" > "$LOCK_DIR/pid" || { torr_lock_release; return 1; }
 }
-trap cleanup 0
+torr_lock_release() {
+    if [ "$LOCK_OWNED" = 1 ]; then
+        rm -f "$LOCK_DIR/pid"
+        rmdir "$LOCK_DIR" 2>/dev/null || :
+        LOCK_OWNED=0
+    fi
+}
+# END TORRSERVER MAINTENANCE LOCK
+# Keep recovery and the updater mutually exclusive.
+torr_lock_acquire || exit 0
+trap torr_lock_release 0
 trap 'exit 1' 1 2 3 15
 
 # Пишем в журнал только при сбоях и восстановлении.
@@ -224,13 +249,93 @@ log_message() {
     fi
 }
 
-check_api() {
-    curl -s -o /dev/null -w '%{http_code}' \
-        --connect-timeout 5 --max-time 5 "$API_URL"
+# BEGIN TORRSERVER LOCAL HEALTH (identical copies in standalone scripts)
+# Read only the live process argument vector. Never use eval or follow redirects.
+torr_local_endpoint() {
+    tl_pid=$(pgrep -x torrserver 2>/dev/null) || return 2
+    case "$tl_pid" in ''|*[!0-9]*) return 2 ;; esac
+    [ -r "/proc/$tl_pid/cmdline" ] || return 2
+    tl_args=$(tr '\000' '\n' < "/proc/$tl_pid/cmdline") || return 2
+    [ -n "$tl_args" ] || return 2
+    tl_values=$(printf '%s\n' "$tl_args" | awk '
+        function port(v) { return v ~ /^[0-9]+$/ && v+0>0 && v+0<=65535 }
+        BEGIN { p=8090; sp=8091; ssl=0; force=0; only=0; bind=0; need="" }
+        NR==1 { next }
+        need!="" {
+            if (need=="p") { if (!port($0)) exit 2; p=$0+0 }
+            else if (need=="sp") { if (!port($0)) exit 2; sp=$0+0 }
+            need=""; next
+        }
+        $0=="--port" || $0=="-p" { need="p"; next }
+        $0=="--sslport" { need="sp"; next }
+        /^--port=/ || /^-p=/ { sub(/^[^=]*=/,""); if(!port($0)) exit 2; p=$0+0; next }
+        /^--sslport=/ { sub(/^[^=]*=/,""); if(!port($0)) exit 2; sp=$0+0; next }
+        $0=="--ssl" || $0=="--ssl=true" { ssl=1; next }
+        $0=="--ssl=false" { ssl=0; next }
+        $0=="--force-https" || $0=="--force-https=true" { force=1; next }
+        $0=="--force-https=false" { force=0; next }
+        $0=="--https-only" || $0=="--https-only=true" { only=1; next }
+        $0=="--https-only=false" { only=0; next }
+        $0=="--ip" || $0=="-i" || /^--ip=/ || /^-i=/ { bind=1; next }
+        END {
+            if (need!="" || ((force || only) && !ssl)) exit 2
+            printf "%s %s %s %s %s\n", p, sp, ssl, (force || only), bind
+        }') || return 2
+    # Values from awk are exclusively numeric. No user-derived shell execution.
+    set -- $tl_values
+    [ "$#" -eq 5 ] || return 2
+    TL_HTTP="http://127.0.0.1:$1"
+    TL_HTTPS="https://127.0.0.1:$2"
+    TL_URL=$TL_HTTP
+    TL_TLS=$3
+    TL_BIND=$5
+    [ "$4" = 0 ] || TL_URL=$TL_HTTPS
+    TL_PID=$tl_pid
 }
-
+torr_health() {
+    HTTP_CODE=unknown
+    torr_local_endpoint || return 2
+    # Anonymous loopback health only; never use -k for settings or credentials.
+    # Do not use any proxy or follow a redirect outside this process's port.
+    tl_rc=0
+    tl_probe=$(curl -sS -k --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' \
+        --connect-timeout 2 --max-time 5 "$TL_URL/echo" 2>/dev/null) || tl_rc=$?
+    HTTP_CODE=${tl_probe%% *}
+    tl_redirect=${tl_probe#* }
+    case "$HTTP_CODE" in
+        200|401) [ "$tl_rc" -eq 0 ] && return 0 ;;
+        301|302|303|307|308)
+            # HTTPS enabled with a redirect to this known loopback TLS port:
+            # the HTTP listener is alive even if health on TLS is unavailable.
+            if [ "$TL_TLS" = 1 ] &&
+               { [ "$tl_redirect" = "$TL_HTTPS/echo" ] ||
+                 { [ "$TL_HTTPS" = 'https://127.0.0.1:443' ] &&
+                   [ "$tl_redirect" = 'https://127.0.0.1/echo' ]; }; }; then
+                return 0
+            fi
+            # Any unclear redirect is inconclusive, not a hung process.
+            return 2 ;;
+    esac
+    # Explicit bind, HTTPS/TLS, or an unexpected HTTP response cannot prove
+    # a dead process. Only failed transport to a known plain loopback
+    # listener can trigger recovery after repeat checks.
+    [ "$TL_BIND" = 0 ] && [ "$TL_URL" = "$TL_HTTP" ] || return 2
+    case "$HTTP_CODE" in ''|000) return 1 ;; *) return 2 ;; esac
+}
+# END TORRSERVER LOCAL HEALTH
 start_server() {
-    INIT_SCRIPT=$(ls /opt/etc/init.d/S*torrserver* 2>/dev/null | head -n 1)
+    INIT_SCRIPT=/opt/etc/init.d/S90torrserver
+    if [ ! -x "$INIT_SCRIPT" ]; then
+        INIT_SCRIPT=''
+        for init in /opt/etc/init.d/S*torrserver*; do
+            [ -x "$init" ] || continue
+            if [ -n "$INIT_SCRIPT" ]; then
+                log_message "ОШИБКА: Несколько init-скриптов TorrServer; не выбираю произвольно"
+                return 1
+            fi
+            INIT_SCRIPT=$init
+        done
+    fi
 
     if [ -z "$INIT_SCRIPT" ] || [ ! -x "$INIT_SCRIPT" ]; then
         log_message "ОШИБКА: Скрипт запуска TorrServer не найден"
@@ -248,60 +353,62 @@ start_server() {
     i=0
     while [ "$i" -lt 3 ]; do
         sleep 2
-        CODE=$(check_api)
-        if { [ "$CODE" = "200" ] || [ "$CODE" = "401" ]; } &&
-            pgrep -x torrserver >/dev/null 2>&1; then
-            log_message "УСПЕХ: TorrServer запущен, HTTP $CODE"
+        if torr_health; then
+            log_message "УСПЕХ: TorrServer запущен, HTTP $HTTP_CODE"
             return 0
         fi
         i=$((i + 1))
     done
 
-    log_message "ОШИБКА: После запуска API не отвечает (HTTP $CODE)"
+    log_message "ОШИБКА: После запуска API не отвечает (HTTP $HTTP_CODE)"
     return 1
 }
 
-PIDS=$(pgrep -x torrserver 2>/dev/null)
-
-if [ -z "$PIDS" ]; then
+pgrep_rc=0
+PIDS=$(pgrep -x torrserver 2>/dev/null) || pgrep_rc=$?
+[ "$pgrep_rc" -le 1 ] || exit 0
+if [ "$pgrep_rc" = 1 ] && [ -z "$PIDS" ]; then
     log_message "ПРЕДУПРЕЖДЕНИЕ: Процесс TorrServer отсутствует"
     start_server
     exit $?
 fi
 
-HTTP_CODE=$(check_api)
-if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "401" ]; then
-    exit 0
-fi
-
-# Не убиваем процесс из-за одиночного кратковременного сбоя API.
+health_rc=0
+torr_health || health_rc=$?
+[ "$health_rc" = 0 ] && exit 0
+# Unknown address, TLS, redirects and unexpected HTTP responses do not
+# establish a hung process. Fail closed, without stopping any service.
+[ "$health_rc" = 1 ] || exit 0
+first_pid=$TL_PID
 sleep 2
-HTTP_RETRY=$(check_api)
-if [ "$HTTP_RETRY" = "200" ] || [ "$HTTP_RETRY" = "401" ]; then
-    exit 0
+health_rc=0
+torr_health || health_rc=$?
+[ "$health_rc" = 1 ] && [ "$TL_PID" = "$first_pid" ] || exit 0
+
+# Recover only the precise Entware executable, not every process with a
+# matching name. Do not stop a different binary or a restarted process.
+case "$TL_PID" in ''|*[!0-9]*|0|1) exit 0 ;; esac
+candidate=$(readlink -f "/proc/$TL_PID/exe" 2>/dev/null) || exit 0
+expected=$(readlink -f /opt/sbin/torrserver 2>/dev/null) || exit 0
+[ "$candidate" = "$expected" ] && [ -x /opt/sbin/torrserver ] || exit 0
+log_message "ОШИБКА: Два сбоя соединения с локальным API; восстанавливаю TorrServer PID=$TL_PID"
+kill -TERM "$TL_PID" 2>/dev/null || exit 1
+sleep 2
+if pgrep -x torrserver >/dev/null 2>&1; then
+    [ "$(pgrep -x torrserver 2>/dev/null)" = "$TL_PID" ] || exit 0
+    [ "$(readlink -f "/proc/$TL_PID/exe" 2>/dev/null)" = "$expected" ] || exit 0
+    kill -KILL "$TL_PID" 2>/dev/null || exit 1
+    sleep 1
 fi
-
-STATES=""
-for PID in $PIDS; do
-    STATE=$(awk '{print $3}' "/proc/$PID/stat" 2>/dev/null)
-    STATES="$STATES PID=$PID:${STATE:-?}"
-done
-
-log_message "ОШИБКА: API не отвечает (HTTP $HTTP_CODE/$HTTP_RETRY).$STATES"
-
-# Прежний способ восстановления при зависании TorrServer.
-killall -9 torrserver 2>/dev/null || :
-sleep 1
-
-REMAINING=$(pgrep -x torrserver 2>/dev/null)
-if [ -n "$REMAINING" ]; then
-    log_message "ОШИБКА: После killall процессы остались: $REMAINING"
+if pgrep -x torrserver >/dev/null 2>&1; then
+    log_message "ОШИБКА: После остановки процесс TorrServer ещё работает"
     exit 1
 fi
-
 start_server
 WATCHDOG_SCRIPT
 
+watchdog_owned "$TMP_WATCHDOG" && [ "$wd_hash" = "$WATCHDOG_SHA_V3" ] ||
+    fail 'Сгенерированный watchdog не совпадает с ожидаемым SHA-256'
 sh -n "$TMP_WATCHDOG" || fail 'Синтаксическая ошибка в watchdog'
 chmod 755 "$TMP_WATCHDOG" || fail 'Не удалось установить права watchdog'
 
@@ -341,15 +448,31 @@ else
     printf 'Актуальный watchdog оставлен без изменений.\n'
 fi
 
+CRON_WAS_RUNNING=0
+cron_running && CRON_WAS_RUNNING=1
+CRON_BACKUP=''
 if [ "$CRON_CHANGED" -eq 1 ]; then
-    # Restore the original crontab if restarting Cron fails.
     CRON_BACKUP=$(mktemp /opt/etc/.crontab.torr_backup.XXXXXX) ||
         fail 'Не удалось подготовить резервную копию crontab'
     cp -p "$CRONTAB" "$CRON_BACKUP" || fail 'Не удалось сохранить crontab'
     mv -f "$TMP_CRON" "$CRONTAB" || fail 'Не удалось обновить crontab'
     TMP_CRON=''
-    if ! "$CRON_INIT" restart; then
-        # Restore the previous Cron atomically; never write through a link.
+fi
+CRON_OK=1
+if [ "$CRON_WAS_RUNNING" -eq 0 ]; then
+    printf 'Cron остановлен; запускаю для работы watchdog.\n'
+    "$CRON_INIT" start || :
+elif [ "$CRON_CHANGED" -eq 1 ]; then
+    "$CRON_INIT" restart || CRON_OK=0
+fi
+# An init action may return before the daemon is ready.
+cron_tries=0
+while [ "$cron_tries" -lt 3 ] && ! cron_running; do
+    sleep 1
+    cron_tries=$((cron_tries + 1))
+done
+if [ "$CRON_OK" -ne 1 ] || ! cron_running; then
+    if [ -n "$CRON_BACKUP" ]; then
         CRON_RESTORE=$(mktemp /opt/etc/.crontab.torr_restore.XXXXXX) ||
             fail "Не удалось подготовить восстановление Cron. Копия: $CRON_BACKUP"
         if ! cp -p "$CRON_BACKUP" "$CRON_RESTORE" ||
@@ -357,25 +480,28 @@ if [ "$CRON_CHANGED" -eq 1 ]; then
             rm -f "$CRON_RESTORE"
             fail "Не удалось восстановить crontab из $CRON_BACKUP"
         fi
-        "$CRON_INIT" restart || :
-        if [ "$WATCHDOG_CREATED" -eq 1 ]; then
-            if [ -n "$WATCHDOG_BACKUP" ]; then
-                WATCHDOG_RESTORE=$(mktemp /opt/bin/.torr_watchdog.restore.XXXXXX) ||
-                    fail "Прежний watchdog сохранён в $WATCHDOG_BACKUP; восстановите вручную"
-                if ! cp -p "$WATCHDOG_BACKUP" "$WATCHDOG_RESTORE" ||
-                   ! mv -f "$WATCHDOG_RESTORE" "$WATCHDOG"; then
-                    rm -f "$WATCHDOG_RESTORE"
-                    fail "Не удалось восстановить watchdog из $WATCHDOG_BACKUP"
-                fi
-            else
-                rm -f "$WATCHDOG" ||
-                    fail 'Не удалось удалить неполную новую установку watchdog'
-            fi
-        fi
-        fail "Cron не запустился. Прежние Cron и watchdog восстановлены. Копия: $CRON_BACKUP"
     fi
-    rm -f "$CRON_BACKUP"
+    if [ "$WATCHDOG_CREATED" -eq 1 ]; then
+        if [ -n "$WATCHDOG_BACKUP" ]; then
+            WATCHDOG_RESTORE=$(mktemp /opt/bin/.torr_watchdog.restore.XXXXXX) ||
+                fail "Прежний watchdog сохранён в $WATCHDOG_BACKUP; восстановите вручную"
+            if ! cp -p "$WATCHDOG_BACKUP" "$WATCHDOG_RESTORE" ||
+               ! mv -f "$WATCHDOG_RESTORE" "$WATCHDOG"; then
+                rm -f "$WATCHDOG_RESTORE"
+                fail "Не удалось восстановить watchdog из $WATCHDOG_BACKUP"
+            fi
+        else
+            rm -f "$WATCHDOG" || fail 'Не удалось удалить неполную установку watchdog'
+        fi
+    fi
+    if [ "$CRON_WAS_RUNNING" -eq 1 ]; then
+        "$CRON_INIT" restart || :
+    elif cron_running; then
+        "$CRON_INIT" stop || :
+    fi
+    fail "Cron не запустился. Прежние Cron и watchdog восстановлены. Копия: $CRON_BACKUP"
 fi
+[ -z "$CRON_BACKUP" ] || rm -f "$CRON_BACKUP"
 
 # POST-INSTALL CHECK: file, execution mode, syntax and BOTH precise schedules.
 watchdog_complete && runtime_ready ||

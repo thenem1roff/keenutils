@@ -26,14 +26,14 @@ printf '8\n\n\n' |
     script -q -c 'sh ./install' /dev/null >/tmp/keenutils-torr-enter.log
 grep -Fq 'TorrServer | Управление' /tmp/keenutils-torr-enter.log
 grep -Fq 'Выход.' /tmp/keenutils-torr-enter.log
-! grep -Fq 'Неизвестный пункт' /tmp/keenutils-torr-enter.log
+if grep -Fq 'Неизвестный пункт' /tmp/keenutils-torr-enter.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 # Menu 88: Enter returns to main, then another Enter exits.
 printf '88\n\n\n' |
     script -q -c 'sh ./install' /dev/null >/tmp/keenutils-remove-enter.log
 grep -Fq 'Удаление программ' /tmp/keenutils-remove-enter.log
 grep -Fq 'Выход.' /tmp/keenutils-remove-enter.log
-! grep -Fq 'Неизвестный пункт' /tmp/keenutils-remove-enter.log
+if grep -Fq 'Неизвестный пункт' /tmp/keenutils-remove-enter.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 # Detail menu and linked-program menu: Enter back at each level.
 # Linked-program operation also has a "press Enter to return" pause;
@@ -43,7 +43,7 @@ printf '88\n1\n3\n\n\n\n\n\n' |
 grep -Fq 'nfqws2 | Удаление' /tmp/keenutils-linked-enter.log
 grep -Fq 'Связанные программы' /tmp/keenutils-linked-enter.log
 grep -Fq 'Выход.' /tmp/keenutils-linked-enter.log
-! grep -Fq 'Неизвестный пункт' /tmp/keenutils-linked-enter.log
+if grep -Fq 'Неизвестный пункт' /tmp/keenutils-linked-enter.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 # Menu 77: Enter aborts selection and returns to main without installation.
 printf '77\n\n\n00\n' |
@@ -96,7 +96,7 @@ printf '2\n3\n4\n7\n8\n' >/tmp/keenutils-auto-expected
 cmp "$AUTO_TEST_LOG" /tmp/keenutils-auto-expected
 grep -Fq 'Очередь завершена без обнаруженных ошибок.' /tmp/keenutils-auto-order.log
 grep -Fq '[5/5] TorrServer' /tmp/keenutils-auto-order.log
-! grep -Fq 'Нажмите Enter' /tmp/keenutils-auto-order.log
+if grep -Fq 'Нажмите Enter' /tmp/keenutils-auto-order.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 # All nine selections are reachable, but conflicting nfqws variants
 # must not be selected in the same queue.
@@ -262,7 +262,7 @@ grep -Fq '3. nfqws-web: Установлен' "$mockroot/full.log"
 grep -Fq '4. nfqws-menu: Установлен' "$mockroot/full.log"
 grep -Fq '7. AWG Manager: Установлен' "$mockroot/full.log"
 grep -Fq '8. TorrServer: Установлен' "$mockroot/full.log"
-! grep -Fq 'UNEXPECTED_MENU_OPEN' "$mockroot/full.log"
+if grep -Fq 'UNEXPECTED_MENU_OPEN' "$mockroot/full.log"; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 test "$(grep -Fc 'Нажмите Enter для возврата в меню' "$mockroot/full.log")" -eq 1
 test "$(readlink "$mockroot/opt/bin/menu")" = "$mockroot/opt/nfqws-menu.sh"
 test -f "$mockroot/torr-running"
@@ -292,7 +292,7 @@ grep -Fq '2. nfqws2: Ошибка' "$mockroot/dependency.log"
 grep -Fq '3. nfqws-web: Пропущен (отмена)' "$mockroot/dependency.log"
 grep -Fq '4. nfqws-menu: Уже установлен' "$mockroot/dependency.log"
 grep -Fxq 'install nfqws2-keenetic' "$mockroot/operations"
-! grep -Fq 'install nfqws-keenetic-web' "$mockroot/operations"
+if grep -Fq 'install nfqws-keenetic-web' "$mockroot/operations"; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 if find /tmp -maxdepth 1 -name 'keenutils-run.*' -print | grep -q .; then
     echo 'Temporary installer directories leaked' >&2; exit 1
 fi

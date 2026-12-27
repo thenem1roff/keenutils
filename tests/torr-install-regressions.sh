@@ -95,7 +95,7 @@ grep -Fxq install /tmp/keenutils-torr-test-log
 grep -Fxq start /tmp/keenutils-torr-test-log
 grep -Fq 'запущенная служба проверены' /tmp/keenutils-torr-fresh.log
 [ -f /tmp/keenutils-torr-test-running ]
-! grep -Fq WRONG_INIT /tmp/keenutils-torr-test-log
+if grep -Fq WRONG_INIT /tmp/keenutils-torr-test-log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 # 2. Already running: no package operation and no extra restart.
 install_torrserver >/tmp/keenutils-torr-running.log
@@ -121,7 +121,7 @@ if install_torrserver >/tmp/keenutils-torr-fail.log 2>&1; then
     exit 1
 fi
 grep -Fq 'служба остаётся остановленной' /tmp/keenutils-torr-fail.log
-! grep -Fq 'запущенная служба проверены' /tmp/keenutils-torr-fail.log
+if grep -Fq 'запущенная служба проверены' /tmp/keenutils-torr-fail.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 # 5. Init says failure but process actually started; accept verified state.
 printf 'false_negative\n' >/tmp/keenutils-torr-test-mode
@@ -160,7 +160,7 @@ if setup_torr_cache >/tmp/keenutils-torr-cache-fail.log 2>&1; then
     echo 'Dead service reached cache API' >&2
     exit 1
 fi
-! grep -Fxq cache /tmp/keenutils-torr-test-log
+if grep -Fxq cache /tmp/keenutils-torr-test-log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 # 10. Existing watchdog installation still verifies/starts the daemon.
 printf 'normal\n' >/tmp/keenutils-torr-test-mode
@@ -195,8 +195,8 @@ grep -Fxq cache /tmp/keenutils-torr-test-log
 printf 'n\nn\nn\n' >/tmp/keenutils-torr-wizard-answers
 install_torrserver_wizard </tmp/keenutils-torr-wizard-answers >/tmp/keenutils-torr-wizard-decline.log
 test "$(grep -c '^prompt:' /tmp/keenutils-torr-test-log)" -eq 3
-! grep -Fxq update /tmp/keenutils-torr-test-log
-! grep -Fxq cache:confirmed /tmp/keenutils-torr-test-log
+if grep -Fxq update /tmp/keenutils-torr-test-log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
+if grep -Fxq cache:confirmed /tmp/keenutils-torr-test-log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 test -f /tmp/keenutils-torr-test-running
 
 # 13. An updater failure is reported and does not suppress later questions.
@@ -243,8 +243,8 @@ printf '\n\n\n' >/tmp/keenutils-torr-wizard-answers
 if install_torrserver_wizard </tmp/keenutils-torr-wizard-answers >/tmp/keenutils-torr-wizard-start-fail.log 2>&1; then
     echo 'Wizard continued after failed service start' >&2; exit 1
 fi
-! grep -q '^prompt:' /tmp/keenutils-torr-test-log
-! grep -Fxq update /tmp/keenutils-torr-test-log
-! grep -Fxq cache:confirmed /tmp/keenutils-torr-test-log
+if grep -q '^prompt:' /tmp/keenutils-torr-test-log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
+if grep -Fxq update /tmp/keenutils-torr-test-log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
+if grep -Fxq cache:confirmed /tmp/keenutils-torr-test-log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 echo 'TorrServer install/start wizard: install, update, watchdog, cache, skip, errors and 20-connection option OK.'

@@ -68,7 +68,7 @@ cp ./install /opt/bin/keenutils
 printf '00\n' |
   script -q -c 'KEENUTILS_DISABLE_UPDATE_CHECK=0 NO_COLOR=1 sh /opt/bin/keenutils' \
     /dev/null >/tmp/keenutils-header-current.log
-! grep -Fq 'Доступно обновление KeenUtils' /tmp/keenutils-header-current.log
+if grep -Fq 'Доступно обновление KeenUtils' /tmp/keenutils-header-current.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 test "$(wc -l </tmp/keenutils-header-network-count)" = 2
 
 # Offline: silently fall back to local menus without claiming up-to-date.
@@ -77,7 +77,7 @@ printf '00\n' |
   script -q -c 'KEENUTILS_DISABLE_UPDATE_CHECK=0 KEENUTILS_TEST_OFFLINE=1 NO_COLOR=1 sh /opt/bin/keenutils' \
     /dev/null >/tmp/keenutils-header-offline.log
 grep -Fq ' 88. Удаление программ' /tmp/keenutils-header-offline.log
-! grep -Fq 'Доступно обновление KeenUtils' /tmp/keenutils-header-offline.log
+if grep -Fq 'Доступно обновление KeenUtils' /tmp/keenutils-header-offline.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 test "$(wc -l </tmp/keenutils-header-network-count)" = 3
 
 # A package removal must be reflected in the next header without another
@@ -86,7 +86,7 @@ printf '88\n1\n1\ny\n\n0\n0\n00\n' |
   script -q -c 'KEENUTILS_DISABLE_UPDATE_CHECK=0 KEENUTILS_TEST_OFFLINE=1 NO_COLOR=1 sh /opt/bin/keenutils' \
     /dev/null >/tmp/keenutils-header-refresh.log
 test "$(wc -l </tmp/keenutils-header-network-count)" = 4
-! grep -Fxq nfqws2-keenetic /tmp/keenutils-header-packages
+if grep -Fxq nfqws2-keenetic /tmp/keenutils-header-packages; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 # nfqws-web and AWG Manager are still there; only nfqws2 is absent from final header.
 awk '
   /Установлены:/ {block=1; line=""; next}

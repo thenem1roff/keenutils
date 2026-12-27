@@ -112,7 +112,7 @@ printf '%s\n' "$*" >>/tmp/keenutils-torr-stop-log
 exit 0
 TORR_INIT
 chmod 755 /opt/etc/init.d/S90torrserver
-printf '#!/bin/sh\nexit 0\n' >/opt/bin/torr_watchdog.sh
+cp tests/fixtures/watchdog-v2.sh /opt/bin/torr_watchdog.sh
 chmod 755 /opt/bin/torr_watchdog.sh
 printf '1 2 * * * root echo keep\n* * * * * root /opt/bin/torr_watchdog.sh\n* * * * * root sleep 30 && /opt/bin/torr_watchdog.sh\n' >/opt/etc/crontab
 # Cancel at watchdog question: no scripts or Cron modified.
@@ -128,7 +128,7 @@ printf '88\n1\n1\n\n\n\n0\n0\n00\n' |
     script -q -c 'sh ./install' /dev/null >/tmp/u-torr-delete.log
 grep -Fq 'remove torrserver' /tmp/keenutils-uninstall-log
 grep -Fxq '1 2 * * * root echo keep' /opt/etc/crontab
-! grep -Fq 'torr_watchdog.sh' /opt/etc/crontab
+if grep -Fq 'torr_watchdog.sh' /opt/etc/crontab; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 [ ! -e /opt/bin/torr_watchdog.sh ]
 grep -Fq stop /tmp/keenutils-torr-stop-log
 ls /opt/var/backups/keenutils/crontab-before-remove.* >/dev/null
@@ -146,6 +146,17 @@ cmp /opt/etc/crontab /tmp/keenutils-custom-cron
 [ ! -s /tmp/keenutils-uninstall-log ]
 grep -Fq 'нестандартные задания watchdog' /tmp/u-unknown-watchdog.log
 
+
+# Standard Cron lines alone do not prove the same-named script is ours.
+printf '* * * * * root /opt/bin/torr_watchdog.sh\n* * * * * root sleep 30 && /opt/bin/torr_watchdog.sh\n' >/opt/etc/crontab
+cp /opt/etc/crontab /tmp/keenutils-foreign-cron
+cp /opt/bin/torr_watchdog.sh /tmp/keenutils-foreign-watchdog
+printf '88\n1\n1\ny\ny\n\n0\n0\n00\n' | script -q -c 'sh ./install' /dev/null >/tmp/u-foreign-watchdog.log
+grep -Fq 'Принадлежность watchdog не подтверждена' /tmp/u-foreign-watchdog.log
+cmp /opt/etc/crontab /tmp/keenutils-foreign-cron
+cmp /opt/bin/torr_watchdog.sh /tmp/keenutils-foreign-watchdog
+test ! -s /tmp/keenutils-uninstall-log
+
 # HydraRoute: standard opkg packages only, NO full upstream cleanup script.
 # Upstream postinst creates /opt/bin/neo -> /opt/etc/init.d/S99hrneo,
 # but the symlink is not part of the opkg package file manifest.
@@ -160,7 +171,7 @@ printf '88\n1\n1\ny\n\n0\n0\n00\n' |
     script -q -c 'sh ./install' /dev/null >/tmp/u-hydra.log
 grep -Fxq 'remove hrweb' /tmp/keenutils-uninstall-log
 grep -Fxq 'remove hrneo' /tmp/keenutils-uninstall-log
-! grep -q 'hr-uninstall.sh' /tmp/keenutils-uninstall-log
+if grep -q 'hr-uninstall.sh' /tmp/keenutils-uninstall-log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 [ ! -L /opt/bin/neo ]
 grep -Fxq keep /opt/bin/keenutils-neighbor-test
 

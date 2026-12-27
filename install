@@ -621,12 +621,23 @@ u_remove_flashkeen() {
 }
 
 install_keenkit() {
+    # Upstream uses ln -sf. Never let it overwrite an unrelated command.
+    if [ -e /opt/bin/keenkit ] || [ -L /opt/bin/keenkit ]; then
+        if ! [ -L /opt/bin/keenkit ] ||
+           [ "$(readlink /opt/bin/keenkit 2>/dev/null)" != /opt/keenkit.sh ]; then
+            err 'Команда /opt/bin/keenkit занята чужим файлом. Установка отменена.'
+            return 1
+        fi
+    elif [ -e /opt/keenkit.sh ]; then
+        err 'Скрипт KeenKit без штатной ссылки: принадлежность не подтверждена. Не перезаписываю.'
+        return 1
+    fi
     kk_target=/opt/keenkit.sh
     if [ -L "$kk_target" ]; then
         err 'Путь KeenKit занят символической ссылкой. Не запускаю.'
         return 1
     fi
-    if [ -f "$kk_target" ] && [ -e /opt/bin/keenkit ]; then
+    if [ -f "$kk_target" ] && [ -L /opt/bin/keenkit ]; then
         [ -s "$kk_target" ] && sh -n "$kk_target" ||
             { err 'Установленный KeenKit повреждён. Не запускаю и не перезаписываю.'; return 1; }
         if [ "${1:-}" = install_only ]; then
@@ -834,6 +845,80 @@ find_entware_disk() {
     return 1
 }
 
+# BEGIN TORRSERVER LOCAL HEALTH (identical copies in standalone scripts)
+# Read only the live process argument vector. Never use eval or follow redirects.
+torr_local_endpoint() {
+    tl_pid=$(pgrep -x torrserver 2>/dev/null) || return 2
+    case "$tl_pid" in ''|*[!0-9]*) return 2 ;; esac
+    [ -r "/proc/$tl_pid/cmdline" ] || return 2
+    tl_args=$(tr '\000' '\n' < "/proc/$tl_pid/cmdline") || return 2
+    [ -n "$tl_args" ] || return 2
+    tl_values=$(printf '%s\n' "$tl_args" | awk '
+        function port(v) { return v ~ /^[0-9]+$/ && v+0>0 && v+0<=65535 }
+        BEGIN { p=8090; sp=8091; ssl=0; force=0; only=0; bind=0; need="" }
+        NR==1 { next }
+        need!="" {
+            if (need=="p") { if (!port($0)) exit 2; p=$0+0 }
+            else if (need=="sp") { if (!port($0)) exit 2; sp=$0+0 }
+            need=""; next
+        }
+        $0=="--port" || $0=="-p" { need="p"; next }
+        $0=="--sslport" { need="sp"; next }
+        /^--port=/ || /^-p=/ { sub(/^[^=]*=/,""); if(!port($0)) exit 2; p=$0+0; next }
+        /^--sslport=/ { sub(/^[^=]*=/,""); if(!port($0)) exit 2; sp=$0+0; next }
+        $0=="--ssl" || $0=="--ssl=true" { ssl=1; next }
+        $0=="--ssl=false" { ssl=0; next }
+        $0=="--force-https" || $0=="--force-https=true" { force=1; next }
+        $0=="--force-https=false" { force=0; next }
+        $0=="--https-only" || $0=="--https-only=true" { only=1; next }
+        $0=="--https-only=false" { only=0; next }
+        $0=="--ip" || $0=="-i" || /^--ip=/ || /^-i=/ { bind=1; next }
+        END {
+            if (need!="" || ((force || only) && !ssl)) exit 2
+            printf "%s %s %s %s %s\n", p, sp, ssl, (force || only), bind
+        }') || return 2
+    # Values from awk are exclusively numeric. No user-derived shell execution.
+    set -- $tl_values
+    [ "$#" -eq 5 ] || return 2
+    TL_HTTP="http://127.0.0.1:$1"
+    TL_HTTPS="https://127.0.0.1:$2"
+    TL_URL=$TL_HTTP
+    TL_TLS=$3
+    TL_BIND=$5
+    [ "$4" = 0 ] || TL_URL=$TL_HTTPS
+    TL_PID=$tl_pid
+}
+torr_health() {
+    HTTP_CODE=unknown
+    torr_local_endpoint || return 2
+    # Anonymous loopback health only; never use -k for settings or credentials.
+    # Do not use any proxy or follow a redirect outside this process's port.
+    tl_rc=0
+    tl_probe=$(curl -sS -k --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' \
+        --connect-timeout 2 --max-time 5 "$TL_URL/echo" 2>/dev/null) || tl_rc=$?
+    HTTP_CODE=${tl_probe%% *}
+    tl_redirect=${tl_probe#* }
+    case "$HTTP_CODE" in
+        200|401) [ "$tl_rc" -eq 0 ] && return 0 ;;
+        301|302|303|307|308)
+            # HTTPS enabled with a redirect to this known loopback TLS port:
+            # the HTTP listener is alive even if health on TLS is unavailable.
+            if [ "$TL_TLS" = 1 ] &&
+               { [ "$tl_redirect" = "$TL_HTTPS/echo" ] ||
+                 { [ "$TL_HTTPS" = 'https://127.0.0.1:443' ] &&
+                   [ "$tl_redirect" = 'https://127.0.0.1/echo' ]; }; }; then
+                return 0
+            fi
+            # Any unclear redirect is inconclusive, not a hung process.
+            return 2 ;;
+    esac
+    # Explicit bind, HTTPS/TLS, or an unexpected HTTP response cannot prove
+    # a dead process. Only failed transport to a known plain loopback
+    # listener can trigger recovery after repeat checks.
+    [ "$TL_BIND" = 0 ] && [ "$TL_URL" = "$TL_HTTP" ] || return 2
+    case "$HTTP_CODE" in ''|000) return 1 ;; *) return 2 ;; esac
+}
+# END TORRSERVER LOCAL HEALTH
 # POST /settings supports HTTP Basic Auth and may take longer than 15 s
 # because a settings change reconnects torrent sessions. No service stop needed.
 TORR_API_URL='http://127.0.0.1:8090/settings'
@@ -853,13 +938,13 @@ torr_api_call() {
     api_json=$1
     TORR_HTTP_STATUS=''
     if [ -n "$TORR_AUTHFILE" ]; then
-        TORR_HTTP_STATUS=$(curl -sS -K "$TORR_AUTHFILE" -o "$TORR_RESPONSE_FILE" \
+        TORR_HTTP_STATUS=$(curl -sS --noproxy '*' -K "$TORR_AUTHFILE" -o "$TORR_RESPONSE_FILE" \
             -w '%{http_code}' --connect-timeout 5 --max-time 90 \
             -H 'Content-Type: application/json' \
             -d "$api_json" "$TORR_API_URL") ||
             { err 'API TorrServer недоступен.'; return 1; }
     else
-        TORR_HTTP_STATUS=$(curl -sS -o "$TORR_RESPONSE_FILE" \
+        TORR_HTTP_STATUS=$(curl -sS --noproxy '*' -o "$TORR_RESPONSE_FILE" \
             -w '%{http_code}' --connect-timeout 5 --max-time 90 \
             -H 'Content-Type: application/json' \
             -d "$api_json" "$TORR_API_URL") ||
@@ -1007,6 +1092,13 @@ configure_torr_cache_inner() {
 configure_torr_cache() {
     ensure_curl && ensure_jq || return 1
     ensure_mktemp || return 1
+    have pgrep || install_pkg procps-ng-pgrep || return 1
+    have tr || install_pkg coreutils-tr || return 1
+    if ! torr_local_endpoint; then
+        err 'Не удалось подтвердить адрес работающего TorrServer. Настройки не изменены.'
+        return 1
+    fi
+    TORR_API_URL="$TL_URL/settings"
     TORR_AUTHFILE=''
     TORR_RESPONSE_FILE=$(mktemp /tmp/.keenutils-settings.XXXXXX) || return 1
     configure_torr_cache_inner "${1:-}"
@@ -1014,23 +1106,55 @@ configure_torr_cache() {
     torr_api_cleanup
     return "$res"
 }
+# BEGIN WATCHDOG OWNERSHIP
+# Exact generated scripts from published KeenUtils history; custom files
+# (including edited copies) are preserved, not reclassified by a comment.
+WATCHDOG_SHA_V3='dadc7017c3140e7726a8b5f298a26f8d83c827b72bb9fe68f7dcb83e964b292f'
+watchdog_owned() {
+    [ ! -L "$1" ] && [ -f "$1" ] && command -v sha256sum >/dev/null 2>&1 || return 1
+    wd_hash=$(sha256sum "$1" 2>/dev/null | awk '{print $1}') || return 1
+    case "$wd_hash" in
+        "$WATCHDOG_SHA_V3"|f7197fd9ac12bd27dd67333ccea607a8e01a804baa3e53c6c99e4bd6816e897b|27a883df3cc13644380fa21eb010ecae8a6b81adce913140cb934b84f3050239|9705f96b1d937cf23d290947da91fb616fe35843d72227814d5476667581e95e|b20c314dd795821ec4c1d918f40a0fcac7cc014eae214afc54684f6cc87adf67|e2875415dae82880c89722dbe1528973afae83a2edb5915583fd196f88f685ec) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+watchdog_current() {
+    watchdog_owned "$1" && [ "$wd_hash" = "$WATCHDOG_SHA_V3" ] && [ -x "$1" ]
+}
+# END WATCHDOG OWNERSHIP
+
+# BEGIN CRON STATUS
+cron_service() {
+    CRON_INIT=''
+    if [ -x /opt/etc/init.d/S10cron ]; then
+        CRON_INIT=/opt/etc/init.d/S10cron; return 0
+    fi
+    for cron_path in /opt/etc/init.d/S*cron*; do
+        [ -x "$cron_path" ] || continue
+        [ -z "$CRON_INIT" ] || { CRON_INIT=''; return 1; }
+        CRON_INIT=$cron_path
+    done
+    [ -n "$CRON_INIT" ]
+}
+cron_running() {
+    cron_service || return 1
+    "$CRON_INIT" check >/dev/null 2>&1 || "$CRON_INIT" status >/dev/null 2>&1
+}
+# END CRON STATUS
+
 watchdog_complete() {
-    [ ! -L /opt/bin/torr_watchdog.sh ] &&
-    [ -x /opt/bin/torr_watchdog.sh ] &&
-    grep -Fqx '# KeenUtils TorrServer watchdog v2' /opt/bin/torr_watchdog.sh &&
+    watchdog_current /opt/bin/torr_watchdog.sh &&
+    [ ! -L /opt/etc/crontab ] &&
     sh -n /opt/bin/torr_watchdog.sh >/dev/null 2>&1 &&
     [ -f /opt/etc/crontab ] && have grep &&
     grep -Fqx '* * * * * root /opt/bin/torr_watchdog.sh' /opt/etc/crontab &&
     grep -Fqx '* * * * * root sleep 30 && /opt/bin/torr_watchdog.sh' /opt/etc/crontab ||
         return 1
-    for required in curl pgrep killall awk wc tail sync mkdir rm rmdir \
+    for required in curl pgrep tr readlink sha256sum awk wc tail sync mkdir rm rmdir \
         ls head cat sleep date; do
         have "$required" || return 1
     done
-    for init in /opt/etc/init.d/S*cron*; do
-        [ -x "$init" ] && return 0
-    done
-    return 1
+    cron_running
 }
 install_watchdog() {
     # Keep the daemon available before installing or checking a watchdog.
@@ -1444,6 +1568,11 @@ u_disable_watchdog() {
             err 'В Cron есть нестандартные задания watchdog. Нужна ручная проверка.'
             return 1
         fi
+        if { [ -e /opt/bin/torr_watchdog.sh ] || [ -L /opt/bin/torr_watchdog.sh ]; } &&
+           ! watchdog_owned /opt/bin/torr_watchdog.sh; then
+            err 'Принадлежность watchdog не подтверждена. Скрипт и Cron сохранены.'
+            return 1
+        fi
         ensure_mktemp || return 1
         mkdir -p /opt/var/backups/keenutils || return 1
         U_CRON_BACKUP=$(mktemp /opt/var/backups/keenutils/crontab-before-remove.XXXXXX) ||
@@ -1473,6 +1602,8 @@ u_disable_watchdog() {
         say "Резервная копия Cron: $U_CRON_BACKUP"
     fi
     if [ -e /opt/bin/torr_watchdog.sh ] || [ -L /opt/bin/torr_watchdog.sh ]; then
+        watchdog_owned /opt/bin/torr_watchdog.sh ||
+            { err 'Принадлежность watchdog не подтверждена; файл сохранён.'; return 1; }
         rm -f /opt/bin/torr_watchdog.sh || return 1
     fi
     say 'Watchdog и его штатные задания Cron удалены.'

@@ -27,7 +27,7 @@ grep -Fq 'KEENKIT MENU OPENED' /tmp/keenutils-kit-installed.log
 grep -Fq 'KEENKIT EXIT=00' /tmp/keenutils-kit-installed.log
 grep -Fq 'KEENKIT UMASK=0022' /tmp/keenutils-kit-installed.log
 grep -Fq 'Выход.' /tmp/keenutils-kit-installed.log
-! grep -Fq 'Скачать и запустить официальный установщик KeenKit?' /tmp/keenutils-kit-installed.log
+if grep -Fq 'Скачать и запустить официальный установщик KeenKit?' /tmp/keenutils-kit-installed.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 # Test actual read access (default ACLs can change the numeric mode).
 su -s /bin/sh nobody -c 'test -r /opt/etc/keenutils-kit-test.txt'
 
@@ -47,7 +47,7 @@ printf 'if then\n' >/opt/keenkit.sh
 printf '5\n\n00\n' |
     script -q -c 'sh ./install' /dev/null >/tmp/keenutils-kit-broken.log
 grep -Fq 'Установленный KeenKit повреждён' /tmp/keenutils-kit-broken.log
-! grep -Fq 'Скачать и запустить официальный установщик KeenKit?' /tmp/keenutils-kit-broken.log
+if grep -Fq 'Скачать и запустить официальный установщик KeenKit?' /tmp/keenutils-kit-broken.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 
 # A first-time installation should delegate upstream install.sh, which itself
 # execs keenkit.sh: KeenUtils must not launch KeenKit twice afterwards.
@@ -98,7 +98,7 @@ su -s /bin/sh nobody -c 'test -r /opt/etc/keenutils-kit-test.txt'
 printf '77\n5\n\n00\n' |
     script -q -c 'sh ./install' /dev/null >/tmp/keenutils-kit-batch-installed.log
 grep -Fq 'KeenKit уже установлен. Автозапуск меню пропущен.' /tmp/keenutils-kit-batch-installed.log
-! grep -Fq 'KEENKIT MENU OPENED' /tmp/keenutils-kit-batch-installed.log
+if grep -Fq 'KEENKIT MENU OPENED' /tmp/keenutils-kit-batch-installed.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 grep -Fq 'Очередь завершена без обнаруженных ошибок.' /tmp/keenutils-kit-batch-installed.log
 
 # Fresh batch accepts harmless formatting changes around the final exec.
@@ -124,7 +124,7 @@ printf '77\n5\n\n\n00\n' |
     script -q -c 'sh ./install' /dev/null >/tmp/keenutils-kit-batch-first.log
 grep -Fq 'KEENKIT UPSTREAM INSTALLER' /tmp/keenutils-kit-batch-first.log
 grep -Fq 'KeenKit установлен в /opt/keenkit.sh' /tmp/keenutils-kit-batch-first.log
-! grep -Fq 'KEENKIT MENU OPENED' /tmp/keenutils-kit-batch-first.log
+if grep -Fq 'KEENKIT MENU OPENED' /tmp/keenutils-kit-batch-first.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 test -f /opt/keenkit.sh
 test -L /opt/bin/keenkit
 grep -Fq 'Очередь завершена без обнаруженных ошибок.' /tmp/keenutils-kit-batch-first.log
@@ -151,3 +151,11 @@ test ! -e /opt/keenkit.sh
 
 rm -f /opt/keenkit.sh /opt/bin/keenkit /opt/etc/keenutils-kit-test.txt
 echo 'KeenKit: manual UI, batch no-launch (installed and first-time), upstream safety and permissions OK.'
+
+# Upstream ln -sf must never replace a foreign command.
+rm -f /opt/keenkit.sh /opt/bin/keenkit
+printf 'FOREIGN KEENKIT COMMAND\n' >/opt/bin/keenkit
+printf '5\n\n00\n' | script -q -c 'sh ./install' /dev/null >/tmp/keenutils-kit-foreign.log
+grep -Fq 'Команда /opt/bin/keenkit занята чужим файлом' /tmp/keenutils-kit-foreign.log
+grep -Fxq 'FOREIGN KEENKIT COMMAND' /opt/bin/keenkit
+test ! -e /opt/keenkit.sh

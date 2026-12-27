@@ -37,12 +37,12 @@ grep -q 'FLASHKEEN MENU' "$root/second.log"
 # Batch skips menu both on existing installation and first installation.
 install_flashkeen install_only >"$root/batch-present.log"
 grep -Fq 'Автозапуск меню пропущен' "$root/batch-present.log"
-! grep -Fq 'FLASHKEEN MENU' "$root/batch-present.log"
+if grep -Fq 'FLASHKEEN MENU' "$root/batch-present.log"; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 [ "$(wc -l <"$root/calls" | tr -d ' ')" -eq 1 ]
 rm -f "$root/opt/bin/flashkeen"
 install_flashkeen install_only >"$root/batch-first.log"
 grep -Fq 'Автозапуск меню пропущен' "$root/batch-first.log"
-! grep -Fq 'FLASHKEEN MENU' "$root/batch-first.log"
+if grep -Fq 'FLASHKEEN MENU' "$root/batch-first.log"; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 [ "$(wc -l <"$root/calls" | tr -d ' ')" -eq 2 ]
 u_detect flashkeen
 [ "$U_INSTALLED" -eq 1 ]

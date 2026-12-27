@@ -68,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
 HTTPServer(("127.0.0.1", 18090), Handler).serve_forever()
 PY
 printf '{"UseDisk":false,"TorrentsSavePath":"","CacheSize":67108864,"ReaderReadAHead":90,"PreloadCache":50,"DownloadRateLimit":0,"ConnectionsLimit":25,"UploadRateLimit":200,"FriendlyName":"test"}\n' > /tmp/keenutils-cache-state.json
-python3 /tmp/keenutils-cache-api.py >/tmp/keenutils-cache-api.log 2>&1 &
+python3 /tmp/keenutils-cache-api.py --port 18090 >/tmp/keenutils-cache-api.log 2>&1 &
 api_pid=$!
 trap 'kill "$api_pid" 2>/dev/null || :; torr_api_cleanup; rm -rf "$MOCK_DISK"' EXIT
 sleep 1
@@ -147,4 +147,22 @@ if configure_torr_cache_inner; then
     exit 1
 fi
 jq -e 'has("ConnectionsLimit") | not' /tmp/keenutils-cache-state.json >/dev/null
+# Verify the actual configure wrapper selects the live custom port, not
+# only the inner function with a hard-coded test URL. Local synthetic API.
+torr_api_cleanup
+printf '{"UseDisk":false,"TorrentsSavePath":"","CacheSize":67108864,"ReaderReadAHead":90,"PreloadCache":50,"DownloadRateLimit":0,"ConnectionsLimit":25}' >/tmp/keenutils-cache-state.json
+pgrep() { printf '%s\n' "$api_pid"; }
+ensure_curl() { :; }
+ensure_jq() { :; }
+ensure_mktemp() { :; }
+prompt_torr_auth() {
+    TORR_AUTHFILE=$(mktemp /tmp/.keenutils-mock-auth.XXXXXX)
+    printf 'user = "tester:testsecret"\n' >"$TORR_AUTHFILE"
+    chmod 600 "$TORR_AUTHFILE"
+}
+TORR_API_URL=http://127.0.0.1:8090/settings
+configure_torr_cache confirmed
+test "$TORR_API_URL" = http://127.0.0.1:18090/settings
+jq -e '.UseDisk==true and .ConnectionsLimit==20' /tmp/keenutils-cache-state.json >/dev/null
+test -z "$TORR_AUTHFILE"
 echo 'TorrServer API: authentication, 1024 MiB/95%/25%/6250 KiB/s/20 connections, preservation, no-op, read-only and validation passed.'

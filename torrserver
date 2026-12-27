@@ -6,7 +6,6 @@ BIN="/opt/sbin/torrserver"
 SERVICE="/opt/etc/init.d/S90torrserver"
 BACKUP="/opt/sbin/torrserver.backup"
 API="https://api.github.com/repos/YouROK/TorrServer/releases?per_page=30"
-API_URL="http://127.0.0.1:8090/echo"
 
 export PATH="/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -15,15 +14,55 @@ RELEASE_TMP=""
 BACKUP_TMP=""
 RESTORE_TMP=""
 WAS_RUNNING=0
+UPDATE_PHASE=none
+# BEGIN TORRSERVER MAINTENANCE LOCK
+# Same lock used by historical KeenUtils watchdog versions.
+LOCK_DIR="/tmp/torr_watchdog.lock"
+LOCK_OWNED=0
+torr_lock_acquire() {
+    if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+        [ ! -L "$LOCK_DIR" ] && [ -d "$LOCK_DIR" ] || return 1
+        sleep 1
+        [ ! -L "$LOCK_DIR/pid" ] && [ -f "$LOCK_DIR/pid" ] || return 1
+        lock_old=$(cat "$LOCK_DIR/pid" 2>/dev/null) || return 1
+        case "$lock_old" in ''|*[!0-9]*|0|1) return 1 ;; esac
+        kill -0 "$lock_old" 2>/dev/null && return 1
+        rm -f "$LOCK_DIR/pid" && rmdir "$LOCK_DIR" 2>/dev/null || return 1
+        mkdir "$LOCK_DIR" 2>/dev/null || return 1
+    fi
+    LOCK_OWNED=1
+    printf '%s\n' "$$" > "$LOCK_DIR/pid" || { torr_lock_release; return 1; }
+}
+torr_lock_release() {
+    if [ "$LOCK_OWNED" = 1 ]; then
+        rm -f "$LOCK_DIR/pid"
+        rmdir "$LOCK_DIR" 2>/dev/null || :
+        LOCK_OWNED=0
+    fi
+}
+# END TORRSERVER MAINTENANCE LOCK
 
 cleanup() {
+    exit_status=$?
+    trap - EXIT
+    trap '' HUP INT TERM
+    if [ "$UPDATE_PHASE" != none ]; then
+        if ! rollback; then
+            echo "Автоматическое восстановление не подтверждено. Резервная копия: $BACKUP" >&2
+            exit_status=1
+        fi
+    fi
+    torr_lock_release
     [ -z "$TMP" ] || rm -f "$TMP"
     [ -z "$RELEASE_TMP" ] || rm -f "$RELEASE_TMP"
     [ -z "$BACKUP_TMP" ] || rm -f "$BACKUP_TMP"
     [ -z "$RESTORE_TMP" ] || rm -f "$RESTORE_TMP"
+    exit "$exit_status"
 }
 trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fail() {
     echo "ОШИБКА: $*" >&2
@@ -121,6 +160,10 @@ ensure_command rm coreutils-rm
 ensure_command pgrep procps-ng-pgrep
 ensure_command jq jq
 ensure_command sha256sum coreutils-sha256sum
+ensure_command tr coreutils-tr
+ensure_command mkdir coreutils-mkdir
+ensure_command rmdir coreutils-rmdir
+ensure_command cat coreutils-cat
 
 CURRENT=$(version "$BIN")
 valid_version "$CURRENT" ||
@@ -229,6 +272,11 @@ DOWNLOADED=$(version "$TMP")
 
 echo "Бинарник проверен: SHA-256 и версия $DOWNLOADED подтверждены"
 
+# Never replace a foreign object at the backup path.
+[ ! -L "$BACKUP" ] && { [ ! -e "$BACKUP" ] || [ -f "$BACKUP" ]; } ||
+    fail 'Путь резервной копии занят необычным объектом'
+# A shared maintenance lock prevents concurrent watchdog recovery and updates.
+torr_lock_acquire || fail 'TorrServer сейчас обслуживается другим процессом. Повторите позже.'
 # Keep a complete backup on the same filesystem. Never truncate a previous
 # valid backup if copying the installed binary fails.
 echo "Создание резервной копии..."
@@ -243,52 +291,141 @@ mv -f "$BACKUP_TMP" "$BACKUP" ||
 BACKUP_TMP=""
 
 service_running() {
-    pgrep -x torrserver >/dev/null 2>&1
+    process_rc=0
+    pgrep -x torrserver >/dev/null 2>&1 || process_rc=$?
+    case "$process_rc" in
+        0|1) return "$process_rc" ;;
+        *) return 2 ;;
+    esac
 }
 
+# BEGIN TORRSERVER LOCAL HEALTH (identical copies in standalone scripts)
+# Read only the live process argument vector. Never use eval or follow redirects.
+torr_local_endpoint() {
+    tl_pid=$(pgrep -x torrserver 2>/dev/null) || return 2
+    case "$tl_pid" in ''|*[!0-9]*) return 2 ;; esac
+    [ -r "/proc/$tl_pid/cmdline" ] || return 2
+    tl_args=$(tr '\000' '\n' < "/proc/$tl_pid/cmdline") || return 2
+    [ -n "$tl_args" ] || return 2
+    tl_values=$(printf '%s\n' "$tl_args" | awk '
+        function port(v) { return v ~ /^[0-9]+$/ && v+0>0 && v+0<=65535 }
+        BEGIN { p=8090; sp=8091; ssl=0; force=0; only=0; bind=0; need="" }
+        NR==1 { next }
+        need!="" {
+            if (need=="p") { if (!port($0)) exit 2; p=$0+0 }
+            else if (need=="sp") { if (!port($0)) exit 2; sp=$0+0 }
+            need=""; next
+        }
+        $0=="--port" || $0=="-p" { need="p"; next }
+        $0=="--sslport" { need="sp"; next }
+        /^--port=/ || /^-p=/ { sub(/^[^=]*=/,""); if(!port($0)) exit 2; p=$0+0; next }
+        /^--sslport=/ { sub(/^[^=]*=/,""); if(!port($0)) exit 2; sp=$0+0; next }
+        $0=="--ssl" || $0=="--ssl=true" { ssl=1; next }
+        $0=="--ssl=false" { ssl=0; next }
+        $0=="--force-https" || $0=="--force-https=true" { force=1; next }
+        $0=="--force-https=false" { force=0; next }
+        $0=="--https-only" || $0=="--https-only=true" { only=1; next }
+        $0=="--https-only=false" { only=0; next }
+        $0=="--ip" || $0=="-i" || /^--ip=/ || /^-i=/ { bind=1; next }
+        END {
+            if (need!="" || ((force || only) && !ssl)) exit 2
+            printf "%s %s %s %s %s\n", p, sp, ssl, (force || only), bind
+        }') || return 2
+    # Values from awk are exclusively numeric. No user-derived shell execution.
+    set -- $tl_values
+    [ "$#" -eq 5 ] || return 2
+    TL_HTTP="http://127.0.0.1:$1"
+    TL_HTTPS="https://127.0.0.1:$2"
+    TL_URL=$TL_HTTP
+    TL_TLS=$3
+    TL_BIND=$5
+    [ "$4" = 0 ] || TL_URL=$TL_HTTPS
+    TL_PID=$tl_pid
+}
+torr_health() {
+    HTTP_CODE=unknown
+    torr_local_endpoint || return 2
+    # Anonymous loopback health only; never use -k for settings or credentials.
+    # Do not use any proxy or follow a redirect outside this process's port.
+    tl_rc=0
+    tl_probe=$(curl -sS -k --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' \
+        --connect-timeout 2 --max-time 5 "$TL_URL/echo" 2>/dev/null) || tl_rc=$?
+    HTTP_CODE=${tl_probe%% *}
+    tl_redirect=${tl_probe#* }
+    case "$HTTP_CODE" in
+        200|401) [ "$tl_rc" -eq 0 ] && return 0 ;;
+        301|302|303|307|308)
+            # HTTPS enabled with a redirect to this known loopback TLS port:
+            # the HTTP listener is alive even if health on TLS is unavailable.
+            if [ "$TL_TLS" = 1 ] &&
+               { [ "$tl_redirect" = "$TL_HTTPS/echo" ] ||
+                 { [ "$TL_HTTPS" = 'https://127.0.0.1:443' ] &&
+                   [ "$tl_redirect" = 'https://127.0.0.1/echo' ]; }; }; then
+                return 0
+            fi
+            # Any unclear redirect is inconclusive, not a hung process.
+            return 2 ;;
+    esac
+    # Explicit bind, HTTPS/TLS, or an unexpected HTTP response cannot prove
+    # a dead process. Only failed transport to a known plain loopback
+    # listener can trigger recovery after repeat checks.
+    [ "$TL_BIND" = 0 ] && [ "$TL_URL" = "$TL_HTTP" ] || return 2
+    case "$HTTP_CODE" in ''|000) return 1 ;; *) return 2 ;; esac
+}
+# END TORRSERVER LOCAL HEALTH
 # Entware rc.func can return nonzero and print "Checking torrserver... dead"
 # when the daemon was already stopped. Verify the real process state rather
 # than interpreting the exit status of "stop" as proof of failure.
 stop_and_verify() {
-    if ! service_running; then
+    state=0; service_running || state=$?
+    if [ "$state" -eq 1 ]; then
         echo 'TorrServer уже остановлен — останавливать нечего.'
         return 0
     fi
+    [ "$state" -eq 0 ] || return 1
     "$SERVICE" stop ||
         echo 'Init-скрипт вернул ошибку остановки; проверяю процесс...'
     tries=0
-    while service_running && [ "$tries" -lt 10 ]; do
+    while [ "$tries" -lt 10 ]; do
+        state=0; service_running || state=$?
+        [ "$state" -ne 1 ] || return 0
+        [ "$state" -eq 0 ] || return 1
         sleep 1
         tries=$((tries + 1))
     done
-    if service_running; then
-        return 1
-    fi
-    return 0
+    state=0; service_running || state=$?
+    [ "$state" -eq 1 ]
 }
 
 rollback() {
-    echo "Восстановление предыдущей версии..."
-    stop_and_verify ||
-        fail "Не удалось безопасно остановить новую версию для отката! Копия: $BACKUP"
-    RESTORE_TMP=$(mktemp /opt/sbin/.torrserver.restore.XXXXXX) ||
-        fail "Не удалось создать временный файл отката! Копия: $BACKUP"
-    cp -p "$BACKUP" "$RESTORE_TMP" ||
-        fail "Не удалось скопировать резервную версию! Копия: $BACKUP"
-    [ "$(version "$RESTORE_TMP")" = "$CURRENT" ] ||
-        fail "Проверка резервной версии не пройдена! Копия: $BACKUP"
-    mv -f "$RESTORE_TMP" "$BIN" ||
-        fail "Не удалось восстановить бинарник! Копия: $BACKUP"
-    RESTORE_TMP=""
-    if [ "$WAS_RUNNING" -eq 1 ]; then
-        "$SERVICE" start ||
-            echo 'Init-скрипт вернул ошибку при восстановлении службы.'
-        sleep 2
-        service_running ||
-            fail "Предыдущая версия восстановлена, но сервис не запущен!"
-    else
-        echo 'Предыдущая версия восстановлена; исходно сервис был остановлен.'
+    echo "Восстановление предыдущего состояния..."
+    if [ "$UPDATE_PHASE" = replace ]; then
+        stop_and_verify ||
+            { echo "Не удалось остановить новую версию. Копия: $BACKUP" >&2; return 1; }
+        RESTORE_TMP=$(mktemp /opt/sbin/.torrserver.restore.XXXXXX) || return 1
+        cp -p "$BACKUP" "$RESTORE_TMP" || return 1
+        [ "$(version "$RESTORE_TMP")" = "$CURRENT" ] || return 1
+        mv -f "$RESTORE_TMP" "$BIN" || return 1
+        RESTORE_TMP=""
     fi
+    if [ "$WAS_RUNNING" -eq 1 ]; then
+        state=0; service_running || state=$?
+        [ "$state" -ne 2 ] || return 1
+        if [ "$state" -eq 1 ]; then
+            "$SERVICE" start || :
+        fi
+        tries=0
+        while ! service_running && [ "$tries" -lt 10 ]; do
+            sleep 1
+            tries=$((tries+1))
+        done
+        service_running ||
+            { echo "Предыдущая версия восстановлена, но сервис не запущен!" >&2; return 1; }
+    else
+        echo 'Исходно служба была остановлена; не запускаю её при откате.'
+    fi
+    UPDATE_PHASE=none
+    echo 'Предыдущее состояние восстановлено.'
 }
 
 echo "Ожидание безопасного момента..."
@@ -308,21 +445,24 @@ done
     fail 'Не дождались безопасного момента для замены TorrServer. Бинарник не изменён.'
 
 echo "Остановка TorrServer..."
-if service_running; then
-    WAS_RUNNING=1
-fi
+state=0; service_running || state=$?
+case "$state" in
+    0) WAS_RUNNING=1 ;;
+    1) WAS_RUNNING=0 ;;
+    *) fail 'Не удалось определить исходное состояние TorrServer. Бинарник не изменён.' ;;
+esac
+UPDATE_PHASE=stopping
 stop_and_verify ||
     fail "Сервис продолжает работать после остановки. Бинарник НЕ заменён, резервная копия: $BACKUP"
 
 # Last safety check immediately before replacing the executable.
-service_running &&
-    fail "TorrServer запущен повторно перед заменой (возможен watchdog). Бинарник не изменён."
+state=0; service_running || state=$?
+[ "$state" -eq 1 ] ||
+    fail "Остановка TorrServer не подтверждена перед заменой. Бинарник не изменён."
 
 echo "Замена бинарника..."
-if ! mv -f "$TMP" "$BIN"; then
-    rollback
-    fail "Ошибка замены бинарника"
-fi
+UPDATE_PHASE=replace
+mv -f "$TMP" "$BIN" || fail "Ошибка замены бинарника"
 TMP=""
 
 echo "Запуск TorrServer..."
@@ -338,16 +478,7 @@ while [ "$i" -lt 10 ]; do
     sleep 2
 
     RUNNING=$(version "$BIN")
-    HTTP_CODE=$(curl -s -o /dev/null \
-        -w '%{http_code}' \
-        --connect-timeout 2 --max-time 3 \
-        "$API_URL")
-
-    # HTTP 401 can mean the local /echo endpoint requires authentication.
-    # It still proves that an HTTP server is responding on this loopback port.
-    if [ "$RUNNING" = "$LATEST" ] &&
-       { [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "401" ]; } &&
-       service_running; then
+    if [ "$RUNNING" = "$LATEST" ] && torr_health && service_running; then
         OK=1
         break
     fi
@@ -357,10 +488,10 @@ done
 
 if [ "$OK" -ne 1 ]; then
     echo "Новая версия не прошла проверку!"
-    rollback
     fail "Обновление отменено"
 fi
 
+UPDATE_PHASE=none
 echo ""
 echo "================================"
 echo "TorrServer успешно обновлён!"

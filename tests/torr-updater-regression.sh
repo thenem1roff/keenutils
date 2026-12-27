@@ -44,7 +44,7 @@ MOCK_SLEEP
 cat >/opt/bin/pgrep <<'MOCK_PGREP'
 #!/bin/sh
 [ "$1" = '-x' ] && [ "$2" = torrserver ] || exit 2
-test -f /tmp/keenutils-ts-running
+test -f /tmp/keenutils-ts-running && cat /tmp/keenutils-ts-test-pid
 MOCK_PGREP
 cat >/opt/bin/curl <<'MOCK_CURL'
 #!/bin/sh
@@ -144,6 +144,11 @@ case "$1" in
                 exit 1 ;;
             *)
                 rm -f /tmp/keenutils-ts-running
+                case "$mode" in
+                    interrupt_stop) kill -TERM "$PPID" ;;
+                    interrupt_int_stop) kill -INT "$PPID" ;;
+                    interrupt_hup_stop) kill -HUP "$PPID" ;;
+                esac
                 echo 'Checking torrserver... dead.'
                 # Some init scripts report failure despite successfully stopping.
                 [ "$mode" = false_stop ] && exit 1
@@ -156,6 +161,12 @@ case "$1" in
             exit 1
         fi
         touch /tmp/keenutils-ts-running
+        if /opt/sbin/torrserver --version | grep -q 'MatriX.147.2'; then
+            case "$mode" in
+                interrupt_start) kill -TERM "$PPID" ;;
+                interrupt_int_start) kill -INT "$PPID" ;;
+            esac
+        fi
         exit 0 ;;
     *) exit 2 ;;
 esac
@@ -171,7 +182,7 @@ cleanup() {
         /tmp/keenutils-ts-github-fail \
         /tmp/keenutils-ts-partial-once /tmp/keenutils-ts-transfer-started \
         /tmp/keenutils-ts-corrupt-digest /tmp/keenutils-ts-invalid-clock \
-        /tmp/keenutils-ts-tampered-executed
+        /tmp/keenutils-ts-tampered-executed /tmp/keenutils-ts-test-pid
 }
 trap cleanup EXIT
 
@@ -181,6 +192,7 @@ reset_binary() {
     chmod 755 /opt/sbin/torrserver
     rm -f /tmp/keenutils-ts-running
 }
+printf '%s\n' "$$" >/tmp/keenutils-ts-test-pid
 printf 'MatriX.147.2\n' >/tmp/keenutils-ts-latest
 
 # Clean install: service was never started. An unsuccessful init stop must
@@ -235,7 +247,7 @@ if sh ./torrserver >/tmp/keenutils-ts-startfail.log 2>&1; then
     echo 'Failed start incorrectly reported success' >&2
     exit 1
 fi
-grep -Fq 'Восстановление предыдущей версии' /tmp/keenutils-ts-startfail.log
+grep -Fq 'Восстановление предыдущего состояния' /tmp/keenutils-ts-startfail.log
 /opt/sbin/torrserver --version | grep -Fq 'MatriX.141'
 [ -f /tmp/keenutils-ts-running ]
 
@@ -362,4 +374,29 @@ test ! -e /tmp/keenutils-ts-tampered-executed
 test -f /tmp/keenutils-ts-running
 rm -f /tmp/keenutils-ts-corrupt-digest
 
+# Recover upon TERM after stopping old service, and during new start.
+for interrupt in interrupt_stop interrupt_start interrupt_int_stop interrupt_int_start interrupt_hup_stop; do
+    reset_binary MatriX.141
+    touch /tmp/keenutils-ts-running
+    printf 'MatriX.147.2\n' >/tmp/keenutils-ts-latest
+    echo "$interrupt" >/tmp/keenutils-ts-mode
+    rc=0
+    sh ./torrserver >/tmp/keenutils-ts-interrupted.log 2>&1 || rc=$?
+    case "$interrupt" in
+        interrupt_int_*) [ "$rc" -eq 130 ] ;;
+        interrupt_hup_*) [ "$rc" -eq 129 ] ;;
+        *) [ "$rc" -eq 143 ] ;;
+    esac
+    test -f /tmp/keenutils-ts-running
+    /opt/sbin/torrserver --version | grep -Fq 'MatriX.141'
+    test ! -e /tmp/torr_watchdog.lock
+done
+reset_binary MatriX.141
+echo interrupt_start >/tmp/keenutils-ts-mode
+rc=0
+sh ./torrserver >/tmp/keenutils-ts-interrupted-stopped.log 2>&1 || rc=$?
+[ "$rc" -eq 143 ]
+test ! -f /tmp/keenutils-ts-running
+/opt/sbin/torrserver --version | grep -Fq 'MatriX.141'
+test ! -e /tmp/torr_watchdog.lock
 echo 'TorrServer updater: SHA-256, rollback, API, auth, clock and MatriX tests passed.'

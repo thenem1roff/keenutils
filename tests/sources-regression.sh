@@ -77,7 +77,7 @@ grep -Fq 'UPSTREAM EXIT=00' /tmp/keenutils-nfqws-menu.log
 printf '77\n4\n\n00\n' |
     script -q -c 'sh ./install' /dev/null >/tmp/keenutils-nfqws-batch-present.log
 grep -Fq 'nfqws-menu установлен и проверен. Автозапуск меню пропущен.' /tmp/keenutils-nfqws-batch-present.log
-! grep -Fq 'UPSTREAM NFQWS MENU OPENED' /tmp/keenutils-nfqws-batch-present.log
+if grep -Fq 'UPSTREAM NFQWS MENU OPENED' /tmp/keenutils-nfqws-batch-present.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 grep -Fq 'Очередь завершена без обнаруженных ошибок.' /tmp/keenutils-nfqws-batch-present.log
 grep -Fq '  4. nfqws-menu' /tmp/keenutils-nfqws-menu.log
 grep -Fq '  8. TorrServer' /tmp/keenutils-nfqws-menu.log
@@ -130,7 +130,7 @@ printf '77\n4\n\n\n00\n' |
     script -q -c 'sh ./install' /dev/null >/tmp/keenutils-nfqws-batch-first.log
 test -s /opt/nfqws-menu.sh
 grep -Fq 'nfqws-menu установлен и проверен. Автозапуск меню пропущен.' /tmp/keenutils-nfqws-batch-first.log
-! grep -Fq 'UPSTREAM FIRST INSTALL OK' /tmp/keenutils-nfqws-batch-first.log
+if grep -Fq 'UPSTREAM FIRST INSTALL OK' /tmp/keenutils-nfqws-batch-first.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 grep -Fq 'Очередь завершена без обнаруженных ошибок.' /tmp/keenutils-nfqws-batch-first.log
 test "$(readlink /opt/bin/menu)" = /opt/nfqws-menu.sh
 # A foreign command must not be overwritten.
@@ -189,7 +189,7 @@ if launch_nfqws_menu </dev/null >/tmp/keenutils-menu-symlink.log 2>&1; then
     exit 1
 fi
 test -L /opt/nfqws-menu.sh
-! grep -Fq 'FOREIGN MENU RAN' /tmp/keenutils-menu-symlink.log
+if grep -Fq 'FOREIGN MENU RAN' /tmp/keenutils-menu-symlink.log; then echo "Unexpected match in negative assertion" >&2; exit 1; else negative_rc=$?; [ "$negative_rc" -eq 1 ] || exit "$negative_rc"; fi
 rm -f /opt/nfqws-menu.sh
 
 echo 'Source catalog, symlink-safe feeds and nfqws-menu delegation tests passed.'
